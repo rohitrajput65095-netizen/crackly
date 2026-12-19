@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
 import {
@@ -10,11 +10,8 @@ import {
   Camera,
   Check,
   ChevronRight,
-  FileText,
   GraduationCap,
   Mic,
-  PenTool,
-  ShieldCheck,
   Sparkles,
   Square,
   Volume2,
@@ -22,8 +19,13 @@ import {
 import { TeacherAvatar } from "@/components/avatar/TeacherAvatar";
 import { CracklyLogo } from "@/components/branding/CracklyLogo";
 import { MagicDemoModal } from "@/components/onboarding/MagicDemoModal";
+import {
+  PhotoScanModal,
+  type ScanConfirmPayload,
+} from "@/components/scanner/PhotoScanModal";
 import { CLASS_BANDS } from "@/data/curriculum";
 import { TEACHERS } from "@/data/teachers";
+import { parseVoiceStartCommand, useVoiceInput } from "@/hooks/useVoiceInput";
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/store/useAppStore";
 import type {
@@ -37,29 +39,19 @@ import type {
 interface LocalizedCopy {
   navTag: string;
   skip: string;
-  heroBadge: string;
   heroLine1: string;
   heroHighlight: string;
-  heroSub: string;
-  trustItems: [string, string, string];
-  onlineStatus: string;
-  speakingStatus: string;
   listen: string;
   stop: string;
   pickTitle: string;
-  pickHint: string;
   micLabel: string;
-  bandMeta: Record<
-    ClassBandId,
-    { chip: string; desc: string; previewTags: string[] }
-  >;
-  demoBadge: string;
+  listeningLabel: string;
+  voiceNoMatch: string;
+  bandMeta: Record<ClassBandId, { chip: string; previewTags: string[] }>;
   demoTitle: string;
-  demoDesc: string;
   demoTopicsLabel: string;
   demoFigureLabel: string;
   scanTitle: string;
-  scanSub: string;
   scanAction: string;
   back: string;
   stepClass: string;
@@ -74,60 +66,40 @@ interface LocalizedCopy {
   summarySubject: string;
   summaryTeacher: string;
   notPicked: string;
-  noLoginHint: string;
   startBtn: string;
-  footerLeft: string;
-  footerRight: string;
-  voiceSoon: string;
-  scanSoon: string;
   voiceUnsupported: string;
 }
 
 const COPY_BY_LANG: Record<LanguageMode, LocalizedCopy> = {
   hinglish: {
-    navTag: "Classes 1–12 • All Streams",
+    navTag: "Classes 1–12",
     skip: "Skip",
-    heroBadge: "NCERT & All State Boards",
     heroLine1: "Har concept crack karo,",
     heroHighlight: "seedha textbook style me.",
-    heroSub:
-      "Aapka personal AI teacher — live HB-pencil diagrams, clear voice samjhaav aur instant auto-notes ke saath.",
-    trustItems: [
-      "HB-Pencil Smart Board",
-      "Live Auto-Notes PDF",
-      "No Signup Hassle",
-    ],
-    onlineStatus: "Ready to teach live",
-    speakingStatus: "Speaking...",
     listen: "Suno",
     stop: "Roko",
     pickTitle: "Aaj kahan se shuru karein?",
-    pickHint: "Apni class chuno — koi login form nahi.",
-    micLabel: "Bolkar class batao",
+    micLabel: "Bolkar class ya topic batao",
+    listeningLabel: "Sun raha hoon...",
+    voiceNoMatch: "Class ya topic clear nahi mila — dobara bolo.",
     bandMeta: {
       "class-1-5": {
         chip: "Primary",
-        desc: "Stories, strong basics aur visual learning",
         previewTags: ["Maths", "EVS", "English", "Hindi"],
       },
       "class-6-10": {
         chip: "Middle & High",
-        desc: "All NCERT & board subjects, step-by-step",
         previewTags: ["Science", "Maths", "SST", "+4"],
       },
       "class-11-12": {
         chip: "Senior Secondary",
-        desc: "Har stream aur board/entrance focus",
         previewTags: ["Science", "Commerce", "Arts", "Electives"],
       },
     },
-    demoBadge: "Instant • No Login",
     demoTitle: "30-Sec Live Demo",
-    demoDesc: "Live pencil highlight aur auto-notes abhi dekho",
-    demoTopicsLabel: "Heart • Supply & Demand",
+    demoTopicsLabel: "Class 1–12 • All Subjects",
     demoFigureLabel: "Fig 1.1",
-    scanTitle: "Seedha apni book ya copy ki photo upload karo",
-    scanSub: "Class choose mat karo — exact page se wahin samjho",
+    scanTitle: "Book ya copy ki photo se solve karo",
     scanAction: "Scan Photo",
     back: "Back",
     stepClass: "1. Apni Class Chuno",
@@ -137,67 +109,44 @@ const COPY_BY_LANG: Record<LanguageMode, LocalizedCopy> = {
     focusLabel: "Study Focus",
     focusBoard: "School / Board Exam",
     focusEntrance: "Entrance",
-    summaryTitle: "Aapki Class Summary",
+    summaryTitle: "Class Summary",
     summaryClass: "Class",
     summaryStream: "Stream",
     summarySubject: "Subject",
     summaryTeacher: "Teacher",
-    notPicked: "Abhi select nahi",
-    noLoginHint:
-      "Abhi bina login ke shuru karo. Notes PDF save karte waqt 2-tap me account connect kar lena.",
+    notPicked: "Select nahi",
     startBtn: "Classroom Shuru Karo",
-    footerLeft: "Made for Indian students • Classes 1–12, All Streams",
-    footerRight: "Phones, tablets & laptops par smooth",
-    voiceSoon:
-      "Bolkar class selection Phase 3 me live hoga — abhi card par tap karke start karo.",
-    scanSoon:
-      "Book & copy scanner Phase 4 me enable hoga — abhi apni class chuno ya Live Demo dekho.",
     voiceUnsupported: "Is browser me voice playback supported nahi hai.",
   },
   english: {
-    navTag: "Classes 1–12 • All Streams",
+    navTag: "Classes 1–12",
     skip: "Skip",
-    heroBadge: "NCERT & All State Boards",
     heroLine1: "Every concept explained,",
     heroHighlight: "like a teacher beside you.",
-    heroSub:
-      "Live HB-pencil diagrams, clear voice guidance, and automatic revision notes built for real understanding.",
-    trustItems: [
-      "HB-Pencil Smart Board",
-      "Live Auto-Notes PDF",
-      "No Signup Hassle",
-    ],
-    onlineStatus: "Ready to teach live",
-    speakingStatus: "Speaking...",
     listen: "Listen",
     stop: "Stop",
-    pickTitle: "Where should we start today?",
-    pickHint: "Pick your class — no login form required.",
-    micLabel: "Speak your class",
+    pickTitle: "Where should we start?",
+    micLabel: "Speak a class or topic",
+    listeningLabel: "Listening...",
+    voiceNoMatch: "Didn't catch a class or topic — try again.",
     bandMeta: {
       "class-1-5": {
         chip: "Primary",
-        desc: "Stories, strong fundamentals & visual play",
         previewTags: ["Maths", "EVS", "English", "Hindi"],
       },
       "class-6-10": {
         chip: "Middle & High",
-        desc: "Complete NCERT & board subjects, step-by-step",
         previewTags: ["Science", "Maths", "SST", "+4"],
       },
       "class-11-12": {
         chip: "Senior Secondary",
-        desc: "Every stream with board & entrance focus",
         previewTags: ["Science", "Commerce", "Arts", "Electives"],
       },
     },
-    demoBadge: "Instant • No Login",
     demoTitle: "30-Sec Live Demo",
-    demoDesc: "See live pencil highlighting and auto-notes in action",
-    demoTopicsLabel: "Heart • Supply & Demand",
+    demoTopicsLabel: "Class 1–12 • All Subjects",
     demoFigureLabel: "Fig 1.1",
-    scanTitle: "Snap a page from your textbook or notebook",
-    scanSub: "Skip menus and jump straight into your exact question",
+    scanTitle: "Solve directly from a book or notebook photo",
     scanAction: "Scan Photo",
     back: "Back",
     stepClass: "1. Select Your Class",
@@ -207,67 +156,44 @@ const COPY_BY_LANG: Record<LanguageMode, LocalizedCopy> = {
     focusLabel: "Study Focus",
     focusBoard: "School / Board Exam",
     focusEntrance: "Entrance",
-    summaryTitle: "Your Classroom Setup",
+    summaryTitle: "Class Summary",
     summaryClass: "Class",
     summaryStream: "Stream",
     summarySubject: "Subject",
     summaryTeacher: "Teacher",
     notPicked: "Not selected",
-    noLoginHint:
-      "Jump straight in without signing up. Connect in two taps whenever you want to save PDF notes.",
     startBtn: "Enter Classroom",
-    footerLeft: "Built for Indian students • Classes 1–12, All Streams",
-    footerRight: "Smooth across phones, tablets & laptops",
-    voiceSoon:
-      "Voice class selection unlocks in Phase 3 — tap a card to begin right now.",
-    scanSoon:
-      "Textbook & notebook scanning unlocks in Phase 4 — pick your class or try the Live Demo.",
     voiceUnsupported: "Voice playback is not supported in this browser.",
   },
   hindi: {
-    navTag: "कक्षा 1–12 • सभी स्ट्रीम्स",
+    navTag: "कक्षा 1–12",
     skip: "आगे बढ़ें",
-    heroBadge: "NCERT व सभी स्टेट बोर्ड्स",
     heroLine1: "हर कॉन्सेप्ट समझें,",
     heroHighlight: "बिल्कुल असली टीचर की तरह।",
-    heroSub:
-      "HB-पेंसिल डायग्राम, लाइव आवाज़ और ऑटोमैटिक नोट्स के साथ आपकी अपनी पर्सनल क्लास।",
-    trustItems: [
-      "HB-पेंसिल स्मार्ट बोर्ड",
-      "लाइव ऑटो-नोट्स PDF",
-      "बिना साइनअप झंझट",
-    ],
-    onlineStatus: "लाइव पढ़ाने के लिए तैयार",
-    speakingStatus: "बोल रहे हैं...",
     listen: "सुनें",
     stop: "रोकें",
     pickTitle: "आज कहाँ से शुरू करें?",
-    pickHint: "अपनी कक्षा चुनें — कोई लॉगिन फॉर्म नहीं।",
-    micLabel: "बोलकर कक्षा बताएं",
+    micLabel: "बोलकर कक्षा या टॉपिक बताएं",
+    listeningLabel: "सुन रहा हूँ...",
+    voiceNoMatch: "कक्षा या टॉपिक समझ नहीं आया — फिर बोलें।",
     bandMeta: {
       "class-1-5": {
         chip: "प्राइमरी",
-        desc: "कहानियों और विज़ुअल्स से मज़बूत शुरुआत",
         previewTags: ["गणित", "EVS", "English", "हिंदी"],
       },
       "class-6-10": {
         chip: "मिडिल व हाई स्कूल",
-        desc: "सभी NCERT व बोर्ड विषय, आसान स्टेप्स में",
         previewTags: ["विज्ञान", "गणित", "SST", "+4"],
       },
       "class-11-12": {
         chip: "सीनियर सेकेंडरी",
-        desc: "हर स्ट्रीम, बोर्ड व प्रवेश परीक्षा फोकस",
         previewTags: ["साइंस", "कॉमर्स", "आर्ट्स", "अन्य"],
       },
     },
-    demoBadge: "तुरंत • बिना लॉगिन",
     demoTitle: "30 सेकंड लाइव डेमो",
-    demoDesc: "पेंसिल डायग्राम और ऑटो-नोट्स अभी लाइव देखें",
-    demoTopicsLabel: "हृदय • मांग व पूर्ति",
+    demoTopicsLabel: "कक्षा 1–12 • सभी विषय",
     demoFigureLabel: "चित्र 1.1",
-    scanTitle: "सीधे अपनी किताब या कॉपी की फोटो अपलोड करें",
-    scanSub: "कक्षा चुनने की ज़रूरत नहीं — सवाल से सीधे शुरू करें",
+    scanTitle: "किताब या कॉपी की फोटो से सीधे हल करें",
     scanAction: "फोटो स्कैन",
     back: "पीछे",
     stepClass: "1. अपनी कक्षा चुनें",
@@ -277,21 +203,13 @@ const COPY_BY_LANG: Record<LanguageMode, LocalizedCopy> = {
     focusLabel: "पढ़ाई का लक्ष्य",
     focusBoard: "स्कूल / बोर्ड परीक्षा",
     focusEntrance: "प्रवेश परीक्षा",
-    summaryTitle: "आपकी क्लास सेटिंग",
+    summaryTitle: "क्लास सेटिंग",
     summaryClass: "कक्षा",
     summaryStream: "स्ट्रीम",
     summarySubject: "विषय",
     summaryTeacher: "टीचर",
     notPicked: "चुनना बाकी",
-    noLoginHint:
-      "अभी बिना लॉगिन पढ़ाई शुरू करें। नोट्स PDF सेव करते समय 2-टैप में जुड़ सकते हैं।",
     startBtn: "क्लासरूम शुरू करें",
-    footerLeft: "भारतीय छात्रों के लिए • कक्षा 1–12, सभी स्ट्रीम्स",
-    footerRight: "फोन, टैबलेट और लैपटॉप पर स्मूथ",
-    voiceSoon:
-      "बोलकर कक्षा चुनने की सुविधा Phase 3 में आएगी — अभी कार्ड पर टैप करें।",
-    scanSoon:
-      "बुक और कॉपी स्कैनर Phase 4 में चालू होगा — अभी कक्षा चुनें या लाइव डेमो देखें।",
     voiceUnsupported: "इस ब्राउज़र में वॉइस प्लेबैक उपलब्ध नहीं है।",
   },
 };
@@ -302,17 +220,17 @@ function getTeacherGreeting(
 ): string {
   if (language === "english") {
     return teacher.id === "aarav"
-      ? "Hello! I am Aarav Sir. Pick your class on the right or try the 30-second live demo to see how we break down tough topics."
-      : "Hi! I am Ananya Ma'am. Let us make every chapter crystal clear — pick your class or watch a quick live demo.";
+      ? "Hello! I am Aarav Sir. Pick your class or scan a question to get started."
+      : "Hi! I am Ananya Ma'am. Pick your class and let us simplify your next chapter.";
   }
   if (language === "hindi") {
     return teacher.id === "aarav"
-      ? "नमस्ते! मैं आरव सर हूँ। अपनी कक्षा चुनें या 30 सेकंड का लाइव डेमो देखकर पढ़ाई शुरू करें।"
-      : "नमस्ते! मैं अनन्या मैम हूँ। चलिए हर चैप्टर को आसान बनाते हैं — अपनी कक्षा चुनें या डेमो देखें।";
+      ? "नमस्ते! मैं आरव सर हूँ। अपनी कक्षा चुनें या सवाल स्कैन करके शुरू करें।"
+      : "नमस्ते! मैं अनन्या मैम हूँ। अपनी कक्षा चुनें और आज का टॉपिक आसान बनाएं।";
   }
   return teacher.id === "aarav"
-    ? "Namaste! Main hoon Aarav Sir. Bolo ya class chuno — aaj ek naya concept bilkul aasan tarike se crack karte hain."
-    : "Namaste! Main hoon Ananya Ma'am. Chalo padhai ko simple aur interesting banate hain — aaj kya samajhna hai?";
+    ? "Namaste! Main hoon Aarav Sir. Class chuno ya question scan karke shuru karo."
+    : "Namaste! Main hoon Ananya Ma'am. Chalo aaj ka topic bilkul simple banate hain.";
 }
 
 function getTeacherLabel(id: TeacherId, language: LanguageMode): string {
@@ -322,11 +240,14 @@ function getTeacherLabel(id: TeacherId, language: LanguageMode): string {
   return id === "aarav" ? "Aarav Sir" : "Ananya Ma'am";
 }
 
-function getTeacherTagline(id: TeacherId, language: LanguageMode): string {
-  if (language === "hindi") {
-    return id === "aarav" ? "शांत व लॉजिकल" : "जोशीली व सरल";
-  }
-  return id === "aarav" ? "Calm & Logical" : "Energetic & Detailed";
+function inferStreamFromSubject(
+  subject: string
+): "science" | "commerce" | "arts" | "languages-electives" {
+  const s = subject.toLowerCase();
+  if (/(physics|chem|math|bio|computer|science)/.test(s)) return "science";
+  if (/(account|econ|business|commerce)/.test(s)) return "commerce";
+  if (/(history|geo|politic|socio|psych|arts)/.test(s)) return "arts";
+  return "languages-electives";
 }
 
 const LANGUAGE_OPTIONS: { id: LanguageMode; label: string }[] = [
@@ -338,9 +259,12 @@ const LANGUAGE_OPTIONS: { id: LanguageMode; label: string }[] = [
 export function OpeningExperience() {
   const router = useRouter();
   const [showSplash, setShowSplash] = useState(true);
+  const [showDetails, setShowDetails] = useState(false);
   const [demoOpen, setDemoOpen] = useState(false);
+  const [scanOpen, setScanOpen] = useState(false);
   const [infoToast, setInfoToast] = useState<string | null>(null);
   const [isSpeaking, setIsSpeaking] = useState(false);
+  const [liveVoiceText, setLiveVoiceText] = useState("");
 
   const {
     classBand,
@@ -368,18 +292,119 @@ export function OpeningExperience() {
     activeBand?.streams?.find((s) => s.id === selectedStream) ?? null;
   const greetingText = getTeacherGreeting(teacher, language);
 
+  const stopGreetingSpeech = useCallback(() => {
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+    setIsSpeaking(false);
+  }, []);
+
+  const handleVoiceCommandFinal = useCallback(
+    (transcript: string) => {
+      setLiveVoiceText("");
+      const parsed = parseVoiceStartCommand(transcript);
+
+      if (parsed.topicPrompt) {
+        stopGreetingSpeech();
+        ensureGuestId();
+
+        const targetClass = parsed.classLevel ?? selectedClass ?? 10;
+        const bandId: ClassBandId =
+          parsed.classBand ??
+          (targetClass <= 5
+            ? "class-1-5"
+            : targetClass <= 10
+              ? "class-6-10"
+              : "class-11-12");
+
+        setClassBand(bandId);
+        setSelectedClass(targetClass);
+        if (bandId === "class-11-12") {
+          setSelectedStream(
+            parsed.stream ??
+              (parsed.subject
+                ? inferStreamFromSubject(parsed.subject)
+                : "science")
+          );
+        }
+        if (parsed.subject) {
+          setSelectedSubject(parsed.subject);
+        } else if (!selectedSubject) {
+          setSelectedSubject("General");
+        }
+
+        if (typeof window !== "undefined") {
+          window.sessionStorage.setItem(
+            "crackly:pending_scan_topic",
+            parsed.topicPrompt
+          );
+        }
+
+        const sessionId = `s_${Date.now().toString(36)}`;
+        router.push(`/classroom/${sessionId}`);
+        return;
+      }
+
+      if (parsed.classBand || parsed.subject || parsed.stream) {
+        const bandId: ClassBandId =
+          parsed.classBand ??
+          (parsed.stream ? "class-11-12" : classBand ?? "class-6-10");
+
+        setClassBand(bandId);
+        if (parsed.classLevel) {
+          setSelectedClass(parsed.classLevel);
+        }
+        if (bandId === "class-11-12") {
+          const nextStream =
+            parsed.stream ??
+            (parsed.subject ? inferStreamFromSubject(parsed.subject) : null);
+          if (nextStream) setSelectedStream(nextStream);
+        }
+        if (parsed.subject) {
+          setSelectedSubject(parsed.subject);
+        }
+        setShowDetails(true);
+        return;
+      }
+
+      setInfoToast(copy.voiceNoMatch);
+    },
+    [
+      classBand,
+      copy.voiceNoMatch,
+      ensureGuestId,
+      router,
+      selectedClass,
+      selectedSubject,
+      setClassBand,
+      setSelectedClass,
+      setSelectedStream,
+      setSelectedSubject,
+      stopGreetingSpeech,
+    ]
+  );
+
+  const voice = useVoiceInput({
+    language,
+    onInterim: (text) => setLiveVoiceText(text),
+    onFinal: handleVoiceCommandFinal,
+    onError: (msg) => {
+      setLiveVoiceText("");
+      setInfoToast(msg);
+    },
+  });
+
   useEffect(() => {
-    const timer = window.setTimeout(() => setShowSplash(false), 1550);
+    const timer = window.setTimeout(() => setShowSplash(false), 1200);
     return () => window.clearTimeout(timer);
   }, []);
 
   useEffect(() => {
     if (!infoToast) return;
-    const timer = window.setTimeout(() => setInfoToast(null), 3500);
+    const timer = window.setTimeout(() => setInfoToast(null), 3000);
     return () => window.clearTimeout(timer);
   }, [infoToast]);
 
-  // Clean up speech synthesis if component unmounts
   useEffect(() => {
     return () => {
       if (typeof window !== "undefined" && "speechSynthesis" in window) {
@@ -388,14 +413,8 @@ export function OpeningExperience() {
     };
   }, []);
 
-  const stopGreetingSpeech = () => {
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
-    }
-    setIsSpeaking(false);
-  };
-
   const handleToggleGreetingSpeech = () => {
+    voice.stop();
     if (isSpeaking) {
       stopGreetingSpeech();
       return;
@@ -422,17 +441,60 @@ export function OpeningExperience() {
 
   const handleSwitchLanguage = (lang: LanguageMode) => {
     stopGreetingSpeech();
+    voice.stop();
     setLanguage(lang);
   };
 
   const handlePickBand = (bandId: ClassBandId) => {
     stopGreetingSpeech();
+    voice.stop();
     setClassBand(bandId);
+    setShowDetails(true);
+  };
+
+  const handleBackToHome = () => {
+    stopGreetingSpeech();
+    voice.stop();
+    setShowDetails(false);
+    resetSelection();
   };
 
   const handleStartClassroom = () => {
     stopGreetingSpeech();
+    voice.stop();
     ensureGuestId();
+    const sessionId = `s_${Date.now().toString(36)}`;
+    router.push(`/classroom/${sessionId}`);
+  };
+
+  const handleScannedQuestion = (payload: ScanConfirmPayload) => {
+    stopGreetingSpeech();
+    voice.stop();
+    ensureGuestId();
+
+    const targetClass = payload.detectedClass ?? selectedClass ?? 10;
+    const bandId: ClassBandId =
+      targetClass <= 5
+        ? "class-1-5"
+        : targetClass <= 10
+          ? "class-6-10"
+          : "class-11-12";
+
+    setClassBand(bandId);
+    setSelectedClass(targetClass);
+    if (bandId === "class-11-12") {
+      setSelectedStream(inferStreamFromSubject(payload.detectedSubject));
+    }
+    if (payload.detectedSubject && payload.detectedSubject !== "General") {
+      setSelectedSubject(payload.detectedSubject);
+    } else if (!selectedSubject) {
+      setSelectedSubject("General");
+    }
+
+    if (typeof window !== "undefined") {
+      window.sessionStorage.setItem("crackly:pending_scan_topic", payload.text);
+    }
+
     const sessionId = `s_${Date.now().toString(36)}`;
     router.push(`/classroom/${sessionId}`);
   };
@@ -447,8 +509,6 @@ export function OpeningExperience() {
       ? activeStream?.subjects ?? []
       : activeBand?.defaultSubjects ?? [];
 
-  const trustIcons = [PenTool, FileText, ShieldCheck];
-
   return (
     <div className="bg-paper-grid flex min-h-dvh w-full flex-col">
       <AnimatePresence mode="wait">
@@ -458,7 +518,7 @@ export function OpeningExperience() {
             className="relative flex min-h-dvh w-full flex-col items-center justify-center px-6"
             initial={{ opacity: 1 }}
             exit={{ opacity: 0, scale: 0.98 }}
-            transition={{ duration: 0.3 }}
+            transition={{ duration: 0.25 }}
           >
             <button
               type="button"
@@ -475,18 +535,15 @@ export function OpeningExperience() {
             className="flex min-h-dvh w-full flex-col"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
-            transition={{ duration: 0.3 }}
+            transition={{ duration: 0.25 }}
           >
-            {/* Full-Width Top Navigation Bar */}
+            {/* Top Navigation Bar */}
             <header className="sticky top-0 z-30 w-full border-b border-paper-line bg-paper/92 backdrop-blur-md">
               <div className="flex h-16 w-full items-center justify-between gap-4 px-4 sm:px-8 lg:px-12 xl:px-16 2xl:px-20">
-                <div className="flex items-center gap-4">
+                <div className="flex items-center gap-3.5">
                   <button
                     type="button"
-                    onClick={() => {
-                      stopGreetingSpeech();
-                      resetSelection();
-                    }}
+                    onClick={handleBackToHome}
                     className="whitespace-nowrap text-left focus:outline-none"
                     aria-label="Crackly home"
                   >
@@ -498,7 +555,6 @@ export function OpeningExperience() {
                   </span>
                 </div>
 
-                {/* Single-line Language Switcher */}
                 <div className="flex shrink-0 items-center rounded-full border border-ink/15 bg-paper-surface p-1 shadow-[2px_2px_0px_#E5E2D9]">
                   {LANGUAGE_OPTIONS.map((lang) => {
                     const active = language === lang.id;
@@ -522,10 +578,10 @@ export function OpeningExperience() {
               </div>
             </header>
 
-            {/* Full-Screen Main Canvas */}
+            {/* Main Canvas */}
             <main className="flex w-full flex-1 flex-col justify-center px-4 py-6 sm:px-8 sm:py-8 lg:px-12 lg:py-8 xl:px-16 2xl:px-20">
               <AnimatePresence mode="wait">
-                {!activeBand ? (
+                {!showDetails || !activeBand ? (
                   <motion.div
                     key="step-band"
                     initial={{ opacity: 0, y: 12 }}
@@ -534,34 +590,23 @@ export function OpeningExperience() {
                     transition={{ duration: 0.25 }}
                     className="grid w-full items-center gap-8 lg:grid-cols-[1fr_1.15fr] lg:gap-12 xl:gap-16"
                   >
-                    {/* LEFT COLUMN: Hero + Illustrated Teacher Greeting Card */}
+                    {/* LEFT COLUMN: Clean Headline + Teacher Card */}
                     <section className="flex flex-col justify-center space-y-6">
-                      <div className="space-y-4">
-                        <span className="inline-flex w-fit items-center gap-2 whitespace-nowrap rounded-full border border-ink/15 bg-paper-surface px-3.5 py-1.5 text-xs font-bold text-ink shadow-[2px_2px_0px_#E5E2D9]">
-                          <span className="h-2 w-2 rounded-full bg-accent" />
-                          {copy.heroBadge}
+                      <h1 className="text-3xl font-black leading-[1.15] tracking-tight text-ink sm:text-5xl xl:text-[54px]">
+                        {copy.heroLine1}
+                        <br />
+                        <span
+                          className="box-decoration-clone rounded-sm px-1"
+                          style={{
+                            backgroundImage:
+                              "linear-gradient(to top, #FDE047 0%, #FDE047 36%, transparent 36%)",
+                          }}
+                        >
+                          {copy.heroHighlight}
                         </span>
+                      </h1>
 
-                        <h1 className="text-3xl font-black leading-[1.15] tracking-tight text-ink sm:text-5xl xl:text-[54px]">
-                          {copy.heroLine1}
-                          <br />
-                          <span
-                            className="box-decoration-clone rounded-sm px-1"
-                            style={{
-                              backgroundImage:
-                                "linear-gradient(to top, #FDE047 0%, #FDE047 36%, transparent 36%)",
-                            }}
-                          >
-                            {copy.heroHighlight}
-                          </span>
-                        </h1>
-
-                        <p className="max-w-xl text-base leading-relaxed text-ink-muted sm:text-lg">
-                          {copy.heroSub}
-                        </p>
-                      </div>
-
-                      {/* Upgraded AI Teacher Card — Matching Stationery Shadow */}
+                      {/* Teacher Card */}
                       <div className="rounded-3xl border-2 border-ink/80 bg-paper-surface p-5 shadow-[5px_5px_0px_#E5E2D9] sm:p-6">
                         <div className="flex items-start gap-4">
                           <TeacherAvatar
@@ -571,34 +616,15 @@ export function OpeningExperience() {
                           />
 
                           <div className="min-w-0 flex-1 space-y-1.5">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="whitespace-nowrap text-base font-extrabold text-ink">
-                                {getTeacherLabel(teacher.id, language)}
-                              </span>
-                              <span className="whitespace-nowrap rounded-full border border-paper-line bg-paper px-2.5 py-0.5 text-[11px] font-bold text-ink-muted">
-                                {getTeacherTagline(teacher.id, language)}
-                              </span>
-                              <span
-                                className={cn(
-                                  "whitespace-nowrap text-[11px] font-bold",
-                                  isSpeaking
-                                    ? "text-accent"
-                                    : "text-emerald-700"
-                                )}
-                              >
-                                •{" "}
-                                {isSpeaking
-                                  ? copy.speakingStatus
-                                  : copy.onlineStatus}
-                              </span>
-                            </div>
+                            <span className="block whitespace-nowrap text-base font-extrabold text-ink">
+                              {getTeacherLabel(teacher.id, language)}
+                            </span>
                             <p className="text-sm leading-relaxed text-ink sm:text-[15px]">
                               {greetingText}
                             </p>
                           </div>
                         </div>
 
-                        {/* Single-Line Controls Row */}
                         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-paper-line pt-4">
                           <div className="inline-flex items-center rounded-full border border-paper-line bg-paper p-1">
                             {TEACHERS.map((t) => {
@@ -645,49 +671,57 @@ export function OpeningExperience() {
                           </button>
                         </div>
                       </div>
-
-                      {/* Clean 3-Point Value Strip */}
-                      <div className="flex flex-wrap items-center gap-x-6 gap-y-2.5 pt-1">
-                        {copy.trustItems.map((label, idx) => {
-                          const Icon = trustIcons[idx];
-                          return (
-                            <div
-                              key={label}
-                              className="inline-flex items-center gap-2 text-xs font-bold text-ink-muted sm:text-sm"
-                            >
-                              <span className="inline-flex h-6 w-6 items-center justify-center rounded-lg border border-paper-line bg-paper-surface text-ink">
-                                <Icon className="h-3.5 w-3.5" />
-                              </span>
-                              <span>{label}</span>
-                            </div>
-                          );
-                        })}
-                      </div>
                     </section>
 
-                    {/* RIGHT COLUMN: Class 1–12 Grid + Featured Demo Sketch + Scan Bar */}
+                    {/* RIGHT COLUMN: Class Grid + Demo + Scan + Live Voice Mic */}
                     <section className="flex flex-col justify-center space-y-5">
-                      <div className="flex items-end justify-between gap-4">
-                        <div>
-                          <h2 className="text-xl font-black tracking-tight text-ink sm:text-2xl">
-                            {copy.pickTitle}
-                          </h2>
-                          <p className="mt-1 text-sm font-medium text-ink-muted">
-                            {copy.pickHint}
-                          </p>
-                        </div>
+                      <div className="flex items-center justify-between gap-4">
+                        <h2 className="text-xl font-black tracking-tight text-ink sm:text-2xl">
+                          {copy.pickTitle}
+                        </h2>
                         <button
                           type="button"
-                          onClick={() => setInfoToast(copy.voiceSoon)}
-                          className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-2 border-ink bg-paper-surface text-ink shadow-[2px_2px_0px_#1A1A1A] transition hover:-translate-y-0.5 hover:bg-highlight"
+                          onClick={() => {
+                            stopGreetingSpeech();
+                            voice.toggle();
+                          }}
+                          className={cn(
+                            "inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-full border-2 border-ink shadow-[2px_2px_0px_#1A1A1A] transition",
+                            voice.listening
+                              ? "animate-pulse bg-rose-500 px-4 text-xs font-extrabold text-white"
+                              : "w-11 bg-paper-surface text-ink hover:-translate-y-0.5 hover:bg-highlight"
+                          )}
                           aria-label={copy.micLabel}
                           title={copy.micLabel}
                         >
-                          <Mic className="h-5 w-5" />
+                          {voice.listening ? (
+                            <>
+                              <Square className="h-3.5 w-3.5 fill-current" />
+                              <span>{copy.listeningLabel}</span>
+                            </>
+                          ) : (
+                            <Mic className="h-5 w-5" />
+                          )}
                         </button>
                       </div>
 
-                      {/* Spacious 2x2 Action Grid */}
+                      {/* Live Spoken Transcript Pill (only while mic is active) */}
+                      <AnimatePresence>
+                        {voice.listening && (
+                          <motion.div
+                            initial={{ opacity: 0, y: -4 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            exit={{ opacity: 0, y: -4 }}
+                            className="flex items-center gap-2.5 rounded-2xl border border-rose-300 bg-rose-50/90 px-4 py-2.5 text-xs font-bold text-rose-950"
+                          >
+                            <span className="h-2 w-2 shrink-0 animate-ping rounded-full bg-rose-500" />
+                            <span className="truncate">
+                              {liveVoiceText || copy.listeningLabel}
+                            </span>
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
+
                       <div className="grid gap-4 sm:grid-cols-2">
                         {CLASS_BANDS.map((band) => {
                           const meta = copy.bandMeta[band.id];
@@ -696,11 +730,11 @@ export function OpeningExperience() {
                               key={band.id}
                               type="button"
                               onClick={() => handlePickBand(band.id)}
-                              className="group flex min-h-44 flex-col justify-between rounded-3xl border-2 border-ink/20 bg-paper-surface p-5 text-left shadow-[3px_3px_0px_#E5E2D9] transition hover:-translate-y-0.5 hover:border-ink hover:shadow-[5px_5px_0px_#1A1A1A] active:translate-y-0 sm:p-6"
+                              className="group flex min-h-40 flex-col justify-between rounded-3xl border-2 border-ink/20 bg-paper-surface p-5 text-left shadow-[3px_3px_0px_#E5E2D9] transition hover:-translate-y-0.5 hover:border-ink hover:shadow-[5px_5px_0px_#1A1A1A] active:translate-y-0 sm:p-6"
                             >
                               <div className="flex items-center justify-between gap-2">
                                 <span className="inline-flex items-center gap-2">
-                                  <span className="inline-flex h-11 w-11 items-center justify-center rounded-2xl border border-paper-line bg-paper text-ink transition group-hover:border-ink group-hover:bg-highlight">
+                                  <span className="inline-flex h-10 w-10 items-center justify-center rounded-2xl border border-paper-line bg-paper text-ink transition group-hover:border-ink group-hover:bg-highlight">
                                     {band.id === "class-1-5" ? (
                                       <Sparkles className="h-5 w-5" />
                                     ) : band.id === "class-6-10" ? (
@@ -720,11 +754,7 @@ export function OpeningExperience() {
                                 <h3 className="text-xl font-black tracking-tight text-ink sm:text-2xl">
                                   {band.label}
                                 </h3>
-                                <p className="mt-1 text-xs font-medium leading-snug text-ink-muted sm:text-sm">
-                                  {meta.desc}
-                                </p>
-                                {/* Quick Subject Chips */}
-                                <div className="mt-3 flex flex-wrap gap-1.5">
+                                <div className="mt-2.5 flex flex-wrap gap-1.5">
                                   {meta.previewTags.map((tag) => (
                                     <span
                                       key={tag}
@@ -739,38 +769,32 @@ export function OpeningExperience() {
                           );
                         })}
 
-                        {/* Featured 30-Sec Live Demo Card with Mini Pencil Sketch */}
+                        {/* 30-Sec Live Demo Card */}
                         <button
                           type="button"
                           onClick={() => {
                             stopGreetingSpeech();
+                            voice.stop();
                             setDemoOpen(true);
                           }}
-                          className="group relative flex min-h-44 flex-col justify-between overflow-hidden rounded-3xl border-2 border-ink bg-highlight p-5 text-left shadow-[4px_4px_0px_#1A1A1A] transition hover:-translate-y-0.5 hover:shadow-[6px_6px_0px_#1A1A1A] active:translate-y-0 sm:p-6"
+                          className="group relative flex min-h-40 flex-col justify-between overflow-hidden rounded-3xl border-2 border-ink bg-highlight p-5 text-left shadow-[4px_4px_0px_#1A1A1A] transition hover:-translate-y-0.5 hover:shadow-[6px_6px_0px_#1A1A1A] active:translate-y-0 sm:p-6"
                         >
-                          <div className="relative z-10 flex items-center justify-between gap-2">
-                            <span className="inline-flex whitespace-nowrap items-center rounded-full bg-ink px-3 py-1 text-[11px] font-bold text-paper">
-                              {copy.demoBadge}
-                            </span>
+                          <div className="relative z-10 flex items-center justify-end">
                             <span className="inline-flex h-10 w-10 items-center justify-center rounded-full border-2 border-ink bg-paper-surface text-ink transition group-hover:translate-x-0.5">
                               <ArrowRight className="h-5 w-5" />
                             </span>
                           </div>
 
-                          <div className="relative z-10 mt-4 flex items-end justify-between gap-3">
+                          <div className="relative z-10 mt-3 flex items-end justify-between gap-3">
                             <div>
                               <h3 className="text-xl font-black tracking-tight text-ink sm:text-2xl">
                                 {copy.demoTitle}
                               </h3>
-                              <p className="mt-1 text-xs font-bold leading-snug text-ink/80 sm:text-sm">
-                                {copy.demoDesc}
-                              </p>
-                              <p className="mt-2.5 inline-flex items-center gap-1 rounded-md border border-ink/20 bg-paper-surface/75 px-2 py-0.5 text-[10px] font-bold text-ink">
+                              <p className="mt-2 inline-flex items-center gap-1 rounded-md border border-ink/20 bg-paper-surface/75 px-2 py-0.5 text-[10px] font-bold text-ink">
                                 {copy.demoTopicsLabel}
                               </p>
                             </div>
 
-                            {/* Mini Floating Fig 1.1 HB-Pencil Sketch Card */}
                             <div
                               aria-hidden="true"
                               className="hidden shrink-0 rotate-3 rounded-xl border-2 border-ink bg-paper p-1.5 shadow-[2px_2px_0px_#1A1A1A] transition duration-300 group-hover:rotate-1 sm:block"
@@ -821,26 +845,25 @@ export function OpeningExperience() {
                         </button>
                       </div>
 
-                      {/* Upgraded Book / Notebook Scan Bar */}
+                      {/* Clean Photo Scan Bar */}
                       <button
                         type="button"
-                        onClick={() => setInfoToast(copy.scanSoon)}
-                        className="group flex w-full flex-col gap-3 rounded-3xl border-2 border-dashed border-ink/35 bg-paper-surface/95 px-5 py-4 text-left transition hover:border-ink hover:bg-paper-surface hover:shadow-[3px_3px_0px_#E5E2D9] sm:flex-row sm:items-center sm:justify-between sm:px-6"
+                        onClick={() => {
+                          stopGreetingSpeech();
+                          voice.stop();
+                          setScanOpen(true);
+                        }}
+                        className="group flex w-full items-center justify-between gap-3 rounded-3xl border-2 border-dashed border-ink/35 bg-paper-surface/95 px-5 py-3.5 text-left transition hover:border-ink hover:bg-paper-surface hover:shadow-[3px_3px_0px_#E5E2D9] sm:px-6"
                       >
-                        <div className="flex items-center gap-3.5">
-                          <span className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-accent/20 bg-accent/10 text-accent transition group-hover:border-ink group-hover:bg-accent group-hover:text-white">
+                        <div className="flex items-center gap-3">
+                          <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-accent/20 bg-accent/10 text-accent transition group-hover:border-ink group-hover:bg-accent group-hover:text-white">
                             <Camera className="h-5 w-5" />
                           </span>
-                          <div>
-                            <p className="text-sm font-extrabold text-ink sm:text-base">
-                              {copy.scanTitle}
-                            </p>
-                            <p className="text-xs font-medium text-ink-muted sm:text-sm">
-                              {copy.scanSub}
-                            </p>
-                          </div>
+                          <p className="text-sm font-extrabold text-ink sm:text-base">
+                            {copy.scanTitle}
+                          </p>
                         </div>
-                        <span className="inline-flex w-fit shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-ink/20 bg-paper px-4 py-2 text-xs font-bold text-ink transition group-hover:border-ink group-hover:bg-highlight">
+                        <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-ink/20 bg-paper px-4 py-2 text-xs font-bold text-ink transition group-hover:border-ink group-hover:bg-highlight">
                           {copy.scanAction}
                           <ArrowRight className="h-3.5 w-3.5" />
                         </span>
@@ -861,7 +884,7 @@ export function OpeningExperience() {
                       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-paper-line pb-4">
                         <button
                           type="button"
-                          onClick={resetSelection}
+                          onClick={handleBackToHome}
                           className="inline-flex items-center gap-1.5 rounded-full border border-paper-line bg-paper px-4 py-2 text-xs font-bold text-ink transition hover:border-ink"
                         >
                           <ArrowLeft className="h-3.5 w-3.5" />
@@ -904,7 +927,7 @@ export function OpeningExperience() {
                         </div>
                       </div>
 
-                      {/* 2. Stream Selector (Class 11–12) */}
+                      {/* 2. Stream Selector */}
                       {activeBand.streams && (
                         <div className="mt-7">
                           <p className="mb-3 text-xs font-extrabold uppercase tracking-wider text-ink-muted">
@@ -972,7 +995,7 @@ export function OpeningExperience() {
                         </div>
                       )}
 
-                      {/* Optional Exam Focus for Class 11–12 */}
+                      {/* Exam Focus for Class 11–12 */}
                       {activeBand.streams && activeStream && (
                         <div className="mt-7 rounded-2xl border border-paper-line bg-paper p-4">
                           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -1013,7 +1036,7 @@ export function OpeningExperience() {
                       )}
                     </section>
 
-                    {/* Sticky Summary & Launch Card with Teacher Avatar */}
+                    {/* Sticky Summary Card */}
                     <aside className="rounded-3xl border-2 border-ink bg-paper-surface p-5 shadow-[5px_5px_0px_#1A1A1A] lg:sticky lg:top-24 sm:p-6">
                       <div className="flex items-center gap-3">
                         <TeacherAvatar
@@ -1070,10 +1093,6 @@ export function OpeningExperience() {
                         </div>
                       </dl>
 
-                      <p className="mt-4 text-xs leading-relaxed text-ink-muted">
-                        {copy.noLoginHint}
-                      </p>
-
                       <button
                         type="button"
                         disabled={!canStart}
@@ -1093,14 +1112,6 @@ export function OpeningExperience() {
                 )}
               </AnimatePresence>
             </main>
-
-            {/* Full-Width Clean Footer */}
-            <footer className="w-full border-t border-paper-line bg-paper/80">
-              <div className="flex flex-col items-center justify-between gap-1 px-4 py-3.5 text-center text-xs font-medium text-ink-muted sm:flex-row sm:px-8 sm:text-left lg:px-12 xl:px-16 2xl:px-20">
-                <span>{copy.footerLeft}</span>
-                <span>{copy.footerRight}</span>
-              </div>
-            </footer>
           </motion.div>
         )}
       </AnimatePresence>
@@ -1119,14 +1130,18 @@ export function OpeningExperience() {
         )}
       </AnimatePresence>
 
-      {/* 30-Sec Magic Demo Modal */}
       <MagicDemoModal
         open={demoOpen}
         teacher={teacher}
         onClose={() => setDemoOpen(false)}
-        onPickClass={() => {
-          resetSelection();
-        }}
+        onPickClass={handleBackToHome}
+      />
+
+      <PhotoScanModal
+        open={scanOpen}
+        onClose={() => setScanOpen(false)}
+        language={language}
+        onConfirmQuestion={handleScannedQuestion}
       />
     </div>
   );
