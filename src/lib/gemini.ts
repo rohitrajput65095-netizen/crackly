@@ -1,5 +1,6 @@
 ﻿import dns from "node:dns";
 import { GoogleGenAI } from "@google/genai";
+import { buildExactNcertChapterBlock } from "@/data/ncertChapters";
 import { getSyllabusPromptBlock } from "@/data/syllabus";
 import {
   compileMathExpression,
@@ -9,11 +10,21 @@ import {
 } from "@/lib/graphEngine";
 import {
   LessonPlanSchema,
+  LessonRoadmapSchema,
+  LessonStepSchema,
+  LessonWrapupSchema,
   type DoubtRequest,
+  type LessonBeat,
+  type LessonPacingTier,
   type LessonPlan,
+  type LessonRoadmap,
+  type LessonStep,
+  type LessonWrapup,
   type LinearConstraint,
   type LinearProgramSpec,
   type TeachRequest,
+  type TeachStepRequest,
+  type TeachWrapupRequest,
 } from "@/types/lesson";
 
 // Fix silent IPv6 fetch stalls on Windows / Node 20-24
@@ -44,15 +55,36 @@ export class GeminiServiceError extends Error {
   }
 }
 
-const globalForCooldown = globalThis as typeof globalThis & {
+interface CachedDoubtEntry {
+  answer: string;
+  quickTip: string | null;
+  model: string;
+  expiresAt: number;
+}
+
+const globalForGemini = globalThis as typeof globalThis & {
   __cracklyModelCooldown?: Map<string, number>;
+  __cracklyNoThinkingModels?: Set<string>;
+  __cracklyDoubtCache?: Map<string, CachedDoubtEntry>;
+  __cracklyAiClient?: { key: string; client: GoogleGenAI };
 };
+
 const modelCooldownUntil =
-  globalForCooldown.__cracklyModelCooldown ?? new Map<string, number>();
-globalForCooldown.__cracklyModelCooldown = modelCooldownUntil;
+  globalForGemini.__cracklyModelCooldown ?? new Map<string, number>();
+globalForGemini.__cracklyModelCooldown = modelCooldownUntil;
+
+const noThinkingModels =
+  globalForGemini.__cracklyNoThinkingModels ?? new Set<string>();
+globalForGemini.__cracklyNoThinkingModels = noThinkingModels;
+
+const doubtCache =
+  globalForGemini.__cracklyDoubtCache ?? new Map<string, CachedDoubtEntry>();
+globalForGemini.__cracklyDoubtCache = doubtCache;
 
 const DEFAULT_COOLDOWN_MS = 60_000;
 const NOT_FOUND_COOLDOWN_MS = 10 * 60_000;
+const DOUBT_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const DOUBT_CACHE_MAX = 300;
 
 function markModelUnhealthy(model: string, durationMs = DEFAULT_COOLDOWN_MS) {
   modelCooldownUntil.set(model, Date.now() + durationMs);
@@ -77,10 +109,18 @@ function createAiClient(): GoogleGenAI {
       "GEMINI_API_KEY .env.local me set nahi hai. Key add karke server restart karo."
     );
   }
-  return new GoogleGenAI({
+  if (
+    globalForGemini.__cracklyAiClient &&
+    globalForGemini.__cracklyAiClient.key === apiKey
+  ) {
+    return globalForGemini.__cracklyAiClient.client;
+  }
+  const client = new GoogleGenAI({
     apiKey,
     httpOptions: { apiVersion: "v1beta" },
   });
+  globalForGemini.__cracklyAiClient = { key: apiKey, client };
+  return client;
 }
 
 function withTimeout<T>(
@@ -167,6 +207,65 @@ function getTtsModelChain(): string[] {
   return healthy.length > 0 ? healthy : unique.slice(0, 1);
 }
 
+async function generateJsonTextFast(params: {
+  ai: GoogleGenAI;
+  model: string;
+  contents: string;
+  systemInstruction: string;
+  temperature: number;
+  maxOutputTokens: number;
+  thinkingBudget: number;
+  timeoutMs: number;
+  label: string;
+}): Promise<string> {
+  const {
+    ai,
+    model,
+    contents,
+    systemInstruction,
+    temperature,
+    maxOutputTokens,
+    thinkingBudget,
+    timeoutMs,
+    label,
+  } = params;
+
+  const useThinkingConfig = !noThinkingModels.has(model);
+
+  const runCall = (withThinking: boolean) =>
+    withTimeout(
+      ai.models.generateContent({
+        model,
+        contents,
+        config: {
+          systemInstruction,
+          responseMimeType: "application/json",
+          temperature,
+          maxOutputTokens,
+          ...(withThinking ? { thinkingConfig: { thinkingBudget } } : {}),
+        },
+      }),
+      timeoutMs,
+      label
+    );
+
+  try {
+    const response = await runCall(useThinkingConfig);
+    return typeof response.text === "string" ? response.text : "";
+  } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    if (
+      useThinkingConfig &&
+      /thinking|budget|invalid_argument|400/i.test(rawMsg)
+    ) {
+      noThinkingModels.add(model);
+      const retry = await runCall(false);
+      return typeof retry.text === "string" ? retry.text : "";
+    }
+    throw err;
+  }
+}
+
 function detectExplicitDiagramRequest(topic: string): boolean {
   return /\b(diagram|draw|well[-\s]?label(?:led|ed)?|label\s+karo|chitra|figure|sketch|reproductive\s+system|nephron|human\s+heart|heart|circulation|neuron|synapse|embryo\s+sac|double\s+fertili[sz]ation|chloroplast|mitochondria|digestive\s+system|respiratory\s+system|excretory\s+system|human\s+eye|human\s+brain|photosynthesis|reflex\s+arc|ovulation|implantation)\b/i.test(
     topic
@@ -188,29 +287,63 @@ function isAbstractTheoryTopic(topic: string, title: string): boolean {
   );
 }
 
+function detectFormulaSheetRequest(topic: string): boolean {
+  return /\b(all\s+formulas?|saare?\s+formulas?|sare\s+formulas?|sabhi\s+formulas?|important\s+formulas?|formula\s+(?:sheet|list|chart|table|bank|masterclass)|formulas?\s+(?:sheet|list|chart|table|bank|masterclass)|all\s+identities|trig(?:onometric)?\s+identities|all\s+properties|named\s+reactions?|all\s+reactions?|reactions?\s+list|all\s+theorems?|all\s+laws?|all\s+definitions?|revision\s+sheet|cheat\s*sheet|full\s+chapter\s+formulas?)\b/i.test(
+    topic
+  );
+}
+
 function detectProblemInput(topic: string): boolean {
   const t = topic.trim();
+
   if (
-    detectExplicitDiagramRequest(t) &&
-    !/\\int|\\frac|\b(calculate|evaluate|solve|find the value|find the area|area enclosed|area bounded|maximize|minimize|subject to|emf|molarity|molality|first[-\s]?order)\b/i.test(
+    detectFormulaSheetRequest(t) &&
+    !/\\int|\\frac|\\sum|\\lim|\b(?:evaluate|solve|simplify|prove\s+that|calculate|find\s+the\s+value)\b/i.test(
       t
     )
   ) {
     return false;
   }
-  if (t.length > 90 && /\\frac|\\int|\$\$|=/.test(t)) return true;
+
   if (
-    /\\int|\\frac|\\sum|\\lim|<=|>=|≤|≥|\b(evaluate|solve|simplify|factorise|factorize|expand|find the value|find the area|area enclosed|area bounded|maximize|minimize|maximise|minimise|subject to|prove that|calculate|exact value|kya hogi|kya hoga|kitna hoga|integrate|differentiate|find x|emf|given:|if\s+[a-z]\s*=|first[-\s]?order|vapour pressure|molar mass|molarity|molality|osmotic)\b/i.test(
+    detectExplicitDiagramRequest(t) &&
+    !/\\int|\\frac|\b(?:calculate|evaluate|solve|find\s+the\s+value|find\s+the\s+area|area\s+enclosed|area\s+bounded|maximize|minimize|subject\s+to|emf|molarity|molality|first[-\s]?order)\b/i.test(
       t
     )
   ) {
+    return false;
+  }
+
+  if (t.length > 90 && /\\frac|\\int|\$\$|=/.test(t)) return true;
+
+  const hasMathSymbolCue =
+    /\\int|\\frac|\\sum|\\lim|\\vec|\\hat|<=|>=|≤|≥|\bgiven\s*:|\bif\s+[a-z]\s*=/i.test(
+      t
+    );
+
+  const hasProblemKeyword =
+    /\b(?:evaluate|solve|simplify|factori[sz]e|expand|maximize|minimize|maximise|minimise|subject\s+to|prove\s+that|show\s+that|verify\s+that|calculate|determine\s+the|compute\s+the|exact\s+value|area\s+(?:enclosed|bounded)|kya\s+hog[ia]|kitn[aei]\s+hog[aei]|nikal(?:o|ein|na)|hal\s+karo|gyat\s+karo|integrate|differentiate|drawn\s+at\s+random|at\s+random|bag\s+(?:i|ii|1|2)|contains?\s+\d+|coin\s+is\s+tossed|die\s+is\s+thrown|dice\s+are\s+thrown|card\s+is\s+drawn|first[-\s]?order|vapour\s+pressure|molar\s+mass|molarity|molality|osmotic)\b/i.test(
+      t
+    );
+
+  const hasFindOrWhatCue =
+    /\b(?:find\s+(?:the\s+|out\s+)?|what\s+is\s+the\s+)(?:value|area|volume|distance|shortest|equation|derivative|integral|probability|roots|zero(?:e)?s|sum|limit|maximum|minimum|mean|median|mode|variance|ratio|speed|time|length|height|radius|angle|perimeter|cost|profit|loss|interest|work|force|power|energy|current|voltage|resistance|coordinates|vector|matrix|determinant|inverse|adjoint|emf|ph|molarity|molality|mass|moles|concentration|rate|half[-\s]?life|number\s+of|x|y|z)\b/i.test(
+      t
+    );
+
+  if (hasMathSymbolCue || hasProblemKeyword || hasFindOrWhatCue) return true;
+
+  const withoutClass = t.replace(/\bclass\s*\d{1,2}\b/gi, "");
+  const nums = withoutClass.match(/\d+(?:\.\d+)?/g);
+  if (t.includes("?") && t.length >= 45 && nums && nums.length >= 2) {
     return true;
   }
+
   if (/\bA\b.*\bB\b.*\bC\b.*\bD\b/.test(t)) return true;
   return false;
 }
 
-function isMathsRequest(req: TeachRequest): boolean {
+function isMathsRequest(req: Pick<TeachRequest, "subject" | "topic">): boolean {
   if (
     /\b(math|maths|mathematics|calculus|algebra|geometry|trigonometry|statistics)\b/i.test(
       req.subject
@@ -223,10 +356,133 @@ function isMathsRequest(req: TeachRequest): boolean {
   );
 }
 
+interface LessonPacingConfig {
+  tier: LessonPacingTier;
+  stepRange: string;
+  minSteps: number;
+  maxSteps: number;
+  estimatedMinutes: number;
+  durationLabel: string;
+  beatsPerStep: string;
+  beatWords: string;
+  speechWords: string;
+  sentenceRange: string;
+  maxOutputTokens: number;
+  thinkingBudget: number;
+  timeoutFirstMs: number;
+  timeoutFallbackMs: number;
+  promptHint: string;
+}
+
+function getPacingConfigForTier(
+  tier: LessonPacingTier,
+  isProblem = false,
+  isFormulaSheet = false
+): LessonPacingConfig {
+  if (tier === "deep") {
+    return {
+      tier: "deep",
+      stepRange: "4-5",
+      minSteps: 4,
+      maxSteps: 5,
+      estimatedMinutes: 7,
+      durationLabel: "6-8 min (hard cap 8 min)",
+      beatsPerStep: "3-4",
+      beatWords: "32-48 words",
+      speechWords: "120-155 words",
+      sentenceRange: "5-7 natural spoken sentences",
+      maxOutputTokens: isFormulaSheet ? 5600 : 4800,
+      thinkingBudget: isFormulaSheet ? 256 : 128,
+      timeoutFirstMs: 26_000,
+      timeoutFallbackMs: 20_000,
+      promptHint:
+        "PACING=DEEP (6-8 min, hard cap 8 min): Use 4-5 clear steps. Make each step thorough, warm, and step-by-step with a real-life hook or exam-trap check — never exceed 8 min total.",
+    };
+  }
+
+  if (tier === "quick") {
+    return {
+      tier: "quick",
+      stepRange: "2",
+      minSteps: 2,
+      maxSteps: 2,
+      estimatedMinutes: 2,
+      durationLabel: "1.5-2.5 min (cap 3 min)",
+      beatsPerStep: "2-3",
+      beatWords: "22-34 words",
+      speechWords: "65-90 words",
+      sentenceRange: "3-4 natural spoken sentences",
+      maxOutputTokens: 2800,
+      thinkingBudget: 0,
+      timeoutFirstMs: 18_000,
+      timeoutFallbackMs: 14_000,
+      promptHint:
+        "PACING=QUICK (1.5-2.5 min, cap 3 min): Use exactly 2 focused steps — core concept + one crisp example/application. Zero fluff.",
+    };
+  }
+
+  return {
+    tier: "standard",
+    stepRange: "3-4",
+    minSteps: 3,
+    maxSteps: 4,
+    estimatedMinutes: 4.5,
+    durationLabel: "3.5-5 min (cap 5 min)",
+    beatsPerStep: "3",
+    beatWords: "28-42 words",
+    speechWords: "95-125 words",
+    sentenceRange: "4-6 natural spoken sentences",
+    maxOutputTokens: isProblem ? 3800 : 3400,
+    thinkingBudget: isProblem ? 128 : 0,
+    timeoutFirstMs: 22_000,
+    timeoutFallbackMs: 16_000,
+    promptHint:
+      "PACING=STANDARD (3.5-5 min, cap 5 min): Use 3-4 well-paced steps explaining intuition, key logic, and exam takeaway smoothly.",
+  };
+}
+
+function classifyLessonPacing(
+  req: Pick<TeachRequest, "topic" | "examMode">,
+  isProblem: boolean,
+  isFormulaSheet: boolean
+): LessonPacingConfig {
+  const topic = req.topic.trim();
+
+  const isDeepTopic =
+    isFormulaSheet ||
+    topic.length > 140 ||
+    (req.examMode === "competitive" && isProblem) ||
+    /\b(derive|derivation|prove|proof|numerical|block[\s-]+on[\s-]+block|integration by parts|partial fraction|linear programming|lpp|nernst|kirchhoff|krebs|calvin|lens maker|wheatstone|gauss|ampere|biot|faraday|ac generator|transformer|meiosis|transcription|translation|replication|masterclass)\b/i.test(
+      topic
+    );
+
+  const isQuickTopic =
+    !isProblem &&
+    !isFormulaSheet &&
+    !isDeepTopic &&
+    topic.length < 95 &&
+    /\b(what is|define|definition|formula of|si unit|unit of|full form|meaning of|short note|1 mark|2 mark|one line|in brief|kya hai|kya hota|matlab)\b/i.test(
+      topic
+    ) &&
+    !/\b(double circulation|process|mechanism|working|explain how|difference between|compare|cycle)\b/i.test(
+      topic
+    );
+
+  if (isDeepTopic) return getPacingConfigForTier("deep", isProblem, isFormulaSheet);
+  if (isQuickTopic) return getPacingConfigForTier("quick", isProblem, isFormulaSheet);
+  return getPacingConfigForTier("standard", isProblem, isFormulaSheet);
+}
+
 function buildLessonSystemInstruction(
   req: TeachRequest,
   isProblem: boolean,
-  explicitDiagram: boolean
+  explicitDiagram: boolean,
+  isFormulaSheet = false,
+  pacing: LessonPacingConfig = classifyLessonPacing(
+    req,
+    isProblem,
+    isFormulaSheet
+  )
 ): string {
   const teacherVoice =
     req.teacherId === "aarav"
@@ -235,13 +491,15 @@ function buildLessonSystemInstruction(
 
   const langRule =
     req.language === "hindi"
-      ? "LANGUAGE (Devanagari Hindi): Write ALL prose in natural Devanagari Hindi (keep math/NCERT symbols accurate). Set voiceScript to null."
+      ? `LANGUAGE (Devanagari Hindi): Write ALL prose in natural Devanagari Hindi (keep math/NCERT symbols accurate). Set voiceScript to null. Write each step's 'speech' (${pacing.speechWords}, ${pacing.sentenceRange}) in warm, spoken classroom Hindi with short rhythmic sentences, commas for natural breathing pauses, ZERO LaTeX backslashes, and under 1500 characters.`
       : req.language === "english"
-        ? "LANGUAGE (Indian English): Write ALL prose strictly in crisp, warm Indian English (zero Hindi words). Set voiceScript to null."
+        ? `LANGUAGE (Indian English): Write ALL prose strictly in crisp, warm Indian English (zero Hindi words). Set voiceScript to null. Write each step's 'speech' (${pacing.speechWords}, ${pacing.sentenceRange}) like a calm Indian tutor speaking aloud — short rhythmic sentences, commas for breathing pauses, ZERO LaTeX backslashes, and under 1500 characters.`
         : [
-            "LANGUAGE (STRICT HINGLISH): Write EVERY prose field (explanation, conceptIntuition, whyThisStep, takeaway, realLifeExample, microBreakdown, boardLines, noteBullets, finalAnswer, verificationNote, speech) in natural Roman-Hindi Hinglish + exact English NCERT terms.",
+            "LANGUAGE (STRICT HINGLISH — ZERO PURE ENGLISH STEPS): Write EVERY prose field (explanation, conceptIntuition, whyThisStep, takeaway, realLifeExample, microBreakdown, boardLines, noteBullets, finalAnswer, verificationNote, speech) in natural conversational Roman-Hindi Hinglish + exact English NCERT terms.",
+            "MANDATORY GRAMMAR CHECK: Every single sentence in 'explanation', 'boardLines', 'whyThisStep', 'takeaway', and 'noteBullets' MUST use Hindi verbs/connectors (hai, hota hai, karte hain, matlab, isko, jisse, kyun ki, mein, par, se). NEVER write pure textbook English sentences there.",
+            'EXAMPLE — BAD (Pure English): "A Matrix is an ordered rectangular array of numbers." | GOOD (Hinglish): "**Matrix** numbers ya functions ka ek ordered **rectangular array** hota hai, jisme data ko rows aur columns mein arrange karte hain."',
             "Keep ONLY 'examNotes.examAnswer' and 'examNotes.coreDefinition' in crisp Board-Exam English.",
-            "VOICE SCRIPT: For each step, write a short 'voiceScript' in spoken Devanagari Hindi + English terms (zero LaTeX backslashes).",
+            `VOICE SCRIPT: For each step, write a natural spoken 'voiceScript' (${pacing.speechWords}, ${pacing.sentenceRange}) in conversational Devanagari Hindi + English NCERT terms. Speak like a warm Indian teacher talking directly to a student — use short rhythmic sentences, commas for natural breathing pauses, conversational transitions (e.g., "चलो अब देखते हैं,", "ध्यान देना,", "आसान भाषा में,"), ZERO LaTeX backslashes, and ZERO bullet symbols. Keep it under 1500 characters.`,
           ].join("\n");
 
   const levelRule =
@@ -253,9 +511,21 @@ function buildLessonSystemInstruction(
           ? "Level: Class 11-12 Competitive (JEE / NEET / CUET)."
           : "Level: Class 11-12 Board Exam (NCERT).";
 
+  const exactNcertBlock = buildExactNcertChapterBlock(
+    req.classLevel,
+    req.subject
+  );
+
+  const subjectAccuracyRule = `SUBJECT ACCURACY: If the topic clearly belongs to another NCERT subject than "${req.subject}" (e.g., Matrices/Integrals/Probability -> Mathematics; Genetics/Biotech -> Biology; Electrochemistry/Aldehydes -> Chemistry; Electric Charges/Optics -> Physics), set "subject" to the TRUE NCERT subject and set syllabusCheck.status = "different_subject" with a crisp 1-line note.`;
+
   const universalMathsBlock = isMathsRequest(req)
-    ? "MATHS RULES: Use 2-4 crisp steps for simple problems and 4-5 zero-skip steps for advanced problems. Verify arithmetic, signs, limits, and units in 'verificationNote'. Never invent fake stories or currencies. Only populate 'visualSpec' when `function_plot` or `linear_program` matches accurately; else null."
+    ? `MATHS RULES: Use ${pacing.stepRange} crisp steps matching the pacing tier. Verify arithmetic, signs, limits, domains, and units. Only populate 'visualSpec' when function_plot or linear_program fits accurately; else null.`
     : "";
+
+  const pacingRule = `ADAPTIVE TIME PACING (${pacing.tier.toUpperCase()} — ${pacing.durationLabel}): Use ${pacing.stepRange} steps. Keep board text crisp and scannable, while giving the spoken explanation ('voiceScript' for Hinglish; 'speech' for Hindi/English) ${pacing.speechWords} (${pacing.sentenceRange}) so the teacher explains genuinely like a human tutor instead of rushing. Keep each step's spoken script comfortably under 1500 characters.`;
+
+  const accuracyGuardrail =
+    "ACCURACY SELF-CHECK: Double-check EVERY sign, domain, constant (+C), unit, and balanced equation strictly against NCERT. NEVER confuse differentiation rules with integration rules (for example, in integration the negative sign appears when the RESULT starts with 'c': -cos x, -cot x, -cosec x — NOT when the integrand starts with 'c'; \\int \\cos x dx = \\sin x + C is POSITIVE). Wrap EVERY formula/expression in $...$ inside prose, keyFormulas, boardLines, and comparisonRows (never write raw x^n or tan^-1 outside $...$).";
 
   const priorityTagRule =
     "PRIORITY TAG: Set 'priorityTag' on each step to one of: 'board_imp' | 'exam_trap' | 'diagram_must' | 'formula_key' | 'core_concept'.";
@@ -263,29 +533,48 @@ function buildLessonSystemInstruction(
   const diagramRules = [
     explicitDiagram
       ? "DIAGRAM: Set 'needsDiagram' to true."
-      : "DIAGRAM: Set 'needsDiagram' to true ONLY for concrete physical/anatomical/cellular/optical/circuit structures that have an NCERT diagram; otherwise FALSE.",
-    "When true, include 'diagramTitle', 2-4 word English 'diagramSearchQuery', 5-8 'diagramLabels', and set each step's 'diagramFocus' to an exact label name.",
+      : "DIAGRAM: Set 'needsDiagram' to true ONLY for concrete physical/anatomical/cellular/optical/circuit structures with an NCERT diagram; otherwise FALSE.",
+    "When true, include 'diagramTitle', 2-4 word English 'diagramSearchQuery', 4-6 'diagramLabels', and set each step's 'diagramFocus' to an exact label name. When false, set diagramLabels=[] and diagramSearchQuery=null.",
   ].join(" ");
+
+  const speedCompactnessRule = isFormulaSheet
+    ? `COMPLETENESS (FORMULA SHEET MODE): Do NOT truncate at 3 steps or repeat the same 3 basic formulas! Cover the ENTIRE Class NCERT chapter/topic exhaustively across 4-5 logical category steps. ZERO repetition across steps. Put ALL formulas for each category cleanly inside that step's 'mathLatex' using \\\\begin{aligned}...\\\\end{aligned} (pure LaTeX, NO $ or $$). Keep spoken explanation to ${pacing.speechWords}.`
+    : `BOARD BREVITY & SPOKEN DEPTH: Keep 'explanation' to 1-2 crisp sentences, 'boardLines' to 2-3 NEW high-value points (NEVER copy-paste the exact same sentence already written in 'explanation'), 'microBreakdown' to 2-3 short bullets, 'noteBullets' to 2-3 bullets, 'keyTerms' to 3-5 items, 'quickChecks' to 1-2 MCQs, and leave 'comparisonRows'=[] unless the topic compares two or more things. Put the warm teacher explanation (${pacing.speechWords}, ${pacing.sentenceRange}) in 'voiceScript' (for Hinglish) or 'speech' (for Hindi/English).`;
 
   const modeRules = isProblem
     ? [
         "MODE = 'problem' (WHITEBOARD SOLVER):",
         "- Set mode='problem', needsDiagram=false, workedExample=null.",
-        "- Copy exact question into 'problemStatement' (wrap math in $...$). Fill 'givenData' and a crisp 2-sentence 'conceptIntuition'.",
+        "- Copy exact question into 'problemStatement' (wrap math in $...$). Fill 'givenData' and a crisp 1-2 sentence 'conceptIntuition'.",
+        "- Do NOT skip intermediate arithmetic, LCM, or fraction simplification inside 'mathLatex' before the final value.",
         "- VISUALS: LPP -> visualSpec.type='linear_program' (never function_plot). Area between 2 curves -> function_plot with expression & secondExpression + shadeFrom/shadeTo + keyPoints. Trig pi-bounds -> xPiTicks=true.",
-        "- STRICT SEPARATION: Keep 'explanation' to 1-2 short plain sentences (NEVER put \\\\begin{aligned}, \\\\, or multi-line derivations inside 'explanation'!). Put ALL multi-step vertical derivations ONLY in 'mathLatex' using \\\\begin{aligned}...\\\\end{aligned} (NO $ or $$).",
-        "- Wrap inline math in $...$ in all other text fields. Fill concise 'whyThisStep', 'realLifeExample' (quick tip), 'verificationNote', 2 'commonMistakes', and 1-2 MCQs in 'quickChecks'.",
+        "- STRICT SEPARATION: Keep 'explanation' to 1-2 short plain sentences (NEVER put \\\\begin{aligned} or multi-line derivations inside 'explanation'!). Put ALL vertical derivations ONLY in 'mathLatex' using \\\\begin{aligned}...\\\\end{aligned} (NO $ or $$).",
+        "- Wrap inline math in $...$ in all other text fields. Fill concise 'whyThisStep', 'realLifeExample' (1-line tip), 'verificationNote', 2 'commonMistakes', and 1-2 MCQs in 'quickChecks'.",
+        accuracyGuardrail,
         priorityTagRule,
+        speedCompactnessRule,
       ].join("\n")
-    : [
-        "MODE = 'concept' (CONCISE NCERT MASTERCLASS):",
-        "- Set mode='concept', givenData=[], verificationNote=null, visualSpec=null.",
-        diagramRules,
-        priorityTagRule,
-        "- Write a crisp 2-sentence 'conceptIntuition'.",
-        "- Teach in 3 to 4 crisp, high-clarity steps (2-3 sentence explanations, 2-3 boardLines, 1-sentence whyThisStep, golden takeaway, 3-4 ncertKeywords, 2-3 noteBullets with **bold NCERT terms**).",
-        "- Keep 'examNotes' complete yet concise (coreDefinition, flowSummary, compact examAnswer with **bold terms**, optional comparison table, 2 commonMistakes, memoryTrick, boardExamTip) and 2 MCQs in 'quickChecks'.",
-      ].join("\n");
+    : isFormulaSheet
+      ? [
+          "MODE = 'concept' (COMPLETE NCERT FORMULA / REFERENCE SHEET):",
+          "- Set mode='concept', givenData=[], finalAnswer=null, verificationNote=null, visualSpec=null, workedExample=null, needsDiagram=false, diagramLabels=[], diagramSearchQuery=null.",
+          accuracyGuardrail,
+          priorityTagRule,
+          speedCompactnessRule,
+          "- Group formulas into 4-5 logical NCERT categories (one step per category). Inside each step, list EVERY standard formula of that category in 'mathLatex' (aligned cleanly, one formula per line), keep 'explanation' to 1-2 crisp sentences explaining when to use this category, and put domain/sign conditions in 'noteBullets'.",
+          "- Populate 'examNotes.keyFormulas' with the top 8-12 most exam-tested formulas (each properly wrapped in $...$, zero raw plain-text x^n).",
+          "- Keep 'examNotes.examAnswer' as a crisp 2-3 line usage guide, and list genuine NCERT exam traps in 'commonMistakes' (never invent false rules).",
+        ].join("\n")
+      : [
+          "MODE = 'concept' (NCERT INTERACTIVE CLASSROOM):",
+          "- Set mode='concept', givenData=[], finalAnswer=null, verificationNote=null, visualSpec=null, workedExample=null (unless numerical/math concept).",
+          diagramRules,
+          accuracyGuardrail,
+          priorityTagRule,
+          speedCompactnessRule,
+          `- Write a crisp 1-2 sentence 'conceptIntuition' and teach in ${pacing.stepRange} high-clarity steps with **bold NCERT keywords**. Give every step a specific descriptive 'noteHeading' (NEVER generic 'Important Note').`,
+          "- Keep 'examNotes' complete yet crisp (coreDefinition, 3-item flowSummary, concise examAnswer with **bold terms**, 2 commonMistakes, memoryTrick, boardExamTip).",
+        ].join("\n");
 
   return [
     teacherVoice,
@@ -293,10 +582,13 @@ function buildLessonSystemInstruction(
     levelRule,
     req.stream ? `Stream: ${req.stream}.` : "",
     `Subject: ${req.subject} | Class ${req.classLevel}.`,
+    subjectAccuracyRule,
+    exactNcertBlock,
     getSyllabusPromptBlock(req.classLevel, req.subject),
     universalMathsBlock,
+    pacingRule,
     modeRules,
-    "STRICT JSON & LATEX: Double-escape EVERY LaTeX backslash in JSON strings (\\\\frac, \\\\int, \\\\begin{aligned}). Inside 'mathLatex', write pure LaTeX only (NO $ or $$). Keep responses crisp and fast.",
+    "STRICT JSON & LATEX: Double-escape EVERY LaTeX backslash in JSON strings (\\\\frac, \\\\int, \\\\begin{aligned}). Inside 'mathLatex', write pure LaTeX only (NO $ or $$).",
     "Return ONLY valid JSON matching this schema ('steps' BEFORE 'finalAnswer'):",
     `{
   "mode": "problem" | "concept",
@@ -496,11 +788,29 @@ function repairLatexControlChars(text: string): string {
     .trim();
 }
 
+function capSpokenText(text: string, maxChars = 1900): string {
+  const trimmed = text.trim();
+  if (trimmed.length <= maxChars) return trimmed;
+  const slice = trimmed.slice(0, maxChars);
+  const lastBoundary = Math.max(
+    slice.lastIndexOf("।"),
+    slice.lastIndexOf("."),
+    slice.lastIndexOf("?"),
+    slice.lastIndexOf("!")
+  );
+  if (lastBoundary > maxChars * 0.6) {
+    return slice.slice(0, lastBoundary + 1).trim();
+  }
+  const lastSpace = slice.lastIndexOf(" ");
+  return (lastSpace > 0 ? slice.slice(0, lastSpace) : slice).trim();
+}
+
 const MATH_ENV_BLOCK_RE =
   /(?:\$\$?\s*)?\\begin\{(aligned|align\*?|gather\*?|cases|pmatrix|bmatrix|vmatrix|matrix)\}([\s\S]*?)\\end\{\1\}(?:\s*\$\$?)?/g;
 
 const UNWRAPPED_LATEX_CMD_RE =
   /\\(?:d?t?frac|sqrt|int|iint|oint|sum|prod|lim|left|right|big|Big|bigg|Bigg|alpha|beta|gamma|Gamma|delta|Delta|epsilon|varepsilon|zeta|eta|theta|vartheta|Theta|iota|kappa|lambda|Lambda|mu|nu|xi|Xi|pi|varpi|Pi|rho|varrho|sigma|varsigma|Sigma|tau|upsilon|Upsilon|phi|varphi|Phi|chi|psi|Psi|omega|Omega|infty|partial|nabla|hbar|ell|times|cdot|div|pm|mp|le|leq|ge|geq|neq|approx|equiv|propto|sim|simeq|cong|perp|parallel|angle|triangle|circ|degree|in|notin|subset|subseteq|cup|cap|forall|exists|rightarrow|Rightarrow|leftarrow|Leftarrow|leftrightarrow|Leftrightarrow|to|mapsto|implies|iff|therefore|because|sin|cos|tan|sec|csc|cosec|cot|arcsin|arccos|arctan|sinh|cosh|tanh|log|ln|exp|det|max|min|text|mathrm|mathbf|mathit|mathbb|mathcal|boldsymbol|operatorname|vec|hat|widehat|bar|overline|underline|tilde|widetilde|dot|ddot|binom|dots|ldots|cdots)(?![a-zA-Z])/;
+
 function balanceSpanDelimiters(
   seg: string,
   left: number,
@@ -822,7 +1132,6 @@ function cleanOptionalProse(val: string | null | undefined): string | null {
   return base ? wrapUnwrappedLatexInProse(base) : null;
 }
 
-// 👇 YAHAN PASTE KARO
 function cleanHighlightFormula(val: string | null | undefined): string | null {
   const base = cleanOptionalString(val);
   if (!base) return null;
@@ -838,7 +1147,6 @@ function cleanHighlightFormula(val: string | null | undefined): string | null {
 }
 
 function sanitizeFinalAnswer(val: string | null | undefined): string | null {
-
   const cleaned = cleanOptionalProse(val);
   if (!cleaned) return null;
 
@@ -1466,49 +1774,207 @@ function inferVisualFallback(topic: string): LessonPlan["visualSpec"] {
   return null;
 }
 
+function buildFallbackBeatsForStep(
+  step: LessonStep,
+  language: TeachRequest["language"]
+): LessonBeat[] {
+  const beats: LessonBeat[] = [];
+  const stepNum = step.stepNumber;
+  const baseVoice =
+    language === "hinglish"
+      ? step.voiceScript?.trim() || step.speech
+      : step.speech;
+
+  if (step.mathLatex) {
+    beats.push({
+      beatId: `s${stepNum}-b1`,
+      kind: "formula",
+      label: step.boardHeading,
+      text: step.explanation,
+      highlightTerms: step.ncertKeywords.slice(0, 2),
+      mathLatex: step.mathLatex,
+      diagramFocus: step.diagramFocus ?? null,
+      speech: capSpokenText(step.speech, 650),
+      voiceScript: capSpokenText(baseVoice, 650),
+    });
+  } else {
+    beats.push({
+      beatId: `s${stepNum}-b1`,
+      kind: "bullet",
+      label: "Core Idea",
+      text: step.explanation,
+      highlightTerms: step.ncertKeywords.slice(0, 2),
+      mathLatex: null,
+      diagramFocus: step.diagramFocus ?? null,
+      speech: capSpokenText(step.speech, 650),
+      voiceScript: capSpokenText(baseVoice, 650),
+    });
+  }
+
+  for (let i = 0; i < Math.min(step.boardLines.length, 3); i++) {
+    const line = step.boardLines[i];
+    beats.push({
+      beatId: `s${stepNum}-b${beats.length + 1}`,
+      kind: "bullet",
+      label: null,
+      text: line,
+      highlightTerms: [],
+      mathLatex: null,
+      diagramFocus: step.diagramFocus ?? null,
+      speech: capSpokenText(line, 550),
+      voiceScript: capSpokenText(line, 550),
+    });
+  }
+
+  if (step.takeaway) {
+    beats.push({
+      beatId: `s${stepNum}-b${beats.length + 1}`,
+      kind: "trap",
+      label: "Key Takeaway",
+      text: step.takeaway,
+      highlightTerms: [],
+      mathLatex: null,
+      diagramFocus: step.diagramFocus ?? null,
+      speech: capSpokenText(step.takeaway, 550),
+      voiceScript: capSpokenText(step.takeaway, 550),
+    });
+  }
+
+  return beats;
+}
+
+function sanitizeSingleStep(
+  step: LessonStep,
+  stepIndex: number,
+  language: TeachRequest["language"]
+): LessonStep {
+  const stepNum = stepIndex + 1;
+  const cleanHeading = cleanProseText(step.boardHeading);
+  const rescued = rescueMathBlocksFromStep(
+    step.explanation,
+    step.mathLatex,
+    cleanHeading
+  );
+
+  const expNorm = rescued.explanation
+    .toLowerCase()
+    .replace(/[*`.\s]+/g, " ")
+    .trim();
+
+  const dedupedBoardLines = (step.boardLines ?? [])
+    .map(cleanProseText)
+    .filter((line) => {
+      const lineNorm = line
+        .toLowerCase()
+        .replace(/[*`.\s]+/g, " ")
+        .trim();
+      return lineNorm.length > 0 && lineNorm !== expNorm;
+    });
+
+  const cleanDiagramFocus = cleanOptionalString(step.diagramFocus);
+
+  const sanitizedBeats: LessonBeat[] = (step.beats ?? [])
+    .map((b, bIdx) => {
+      const beatSpeech = capSpokenText(repairLatexControlChars(b.speech), 700);
+      const beatVoice =
+        language === "hinglish"
+          ? capSpokenText(
+              repairLatexControlChars(b.voiceScript?.trim() || b.speech),
+              700
+            )
+          : beatSpeech;
+
+      return {
+        beatId: cleanOptionalString(b.beatId) ?? `s${stepNum}-b${bIdx + 1}`,
+        kind: b.kind,
+        label: cleanOptionalProse(b.label),
+        text: cleanProseText(b.text),
+        highlightTerms: (b.highlightTerms ?? [])
+          .map(cleanProseText)
+          .filter(Boolean),
+        mathLatex: formatMultilineMathLatex(b.mathLatex),
+        diagramFocus: cleanOptionalString(b.diagramFocus) ?? cleanDiagramFocus,
+        speech: beatSpeech,
+        voiceScript: beatVoice,
+      };
+    })
+    .filter((b) => b.text.length > 0 && b.speech.length > 0);
+
+  const joinedBeatSpeech =
+    sanitizedBeats.length > 0
+      ? capSpokenText(sanitizedBeats.map((b) => b.speech).join(" "), 1900)
+      : capSpokenText(repairLatexControlChars(step.speech), 1900);
+
+  const joinedBeatVoice =
+    sanitizedBeats.length > 0
+      ? capSpokenText(
+          sanitizedBeats.map((b) => b.voiceScript || b.speech).join(" "),
+          1900
+        )
+      : language === "hinglish"
+        ? capSpokenText(
+            repairLatexControlChars(step.voiceScript?.trim() || step.speech),
+            1900
+          )
+        : joinedBeatSpeech;
+
+  const baseStep: LessonStep = {
+    ...step,
+    stepNumber: stepNum,
+    title: cleanProseText(step.title),
+    boardHeading: cleanHeading,
+    explanation: rescued.explanation,
+    mathLatex: rescued.mathLatex,
+    whyThisStep: cleanOptionalProse(step.whyThisStep),
+    takeaway: cleanOptionalProse(step.takeaway),
+    priorityTag: step.priorityTag ?? null,
+    ncertKeywords: (step.ncertKeywords ?? []).map(cleanProseText),
+    microBreakdown: (step.microBreakdown ?? []).map(cleanProseText),
+    boardLines:
+      dedupedBoardLines.length > 0
+        ? dedupedBoardLines
+        : sanitizedBeats
+            .filter((b) => b.kind !== "formula")
+            .map((b) => (b.label ? `**${b.label}:** ${b.text}` : b.text))
+            .slice(0, 4),
+    highlightFormula: cleanHighlightFormula(step.highlightFormula),
+    realLifeExample: cleanOptionalProse(step.realLifeExample),
+    diagramFocus: cleanDiagramFocus,
+    noteHeading: /^(important\s*note|note|notes|step\s*\d+)$/i.test(
+      step.noteHeading.trim()
+    )
+      ? cleanHeading
+      : cleanProseText(step.noteHeading),
+    noteBullets: step.noteBullets.map(cleanProseText),
+    speech: joinedBeatSpeech,
+    voiceScript: joinedBeatVoice,
+    beats: sanitizedBeats.length > 0 ? sanitizedBeats : undefined,
+  };
+
+  if (!baseStep.beats || baseStep.beats.length === 0) {
+    baseStep.beats = buildFallbackBeatsForStep(baseStep, language);
+  }
+
+  return baseStep;
+}
+
 function sanitizeLesson(
   lesson: LessonPlan,
   req: TeachRequest,
   isProblem: boolean,
-  explicitDiagram: boolean
+  explicitDiagram: boolean,
+  isFormulaSheet = false,
+  pacing?: LessonPacingConfig
 ): LessonPlan {
-  const resolvedMode = isProblem ? "problem" : lesson.mode;
-  const sanitizedSteps = lesson.steps.map((step, idx) => {
-    const cleanHeading = cleanProseText(step.boardHeading);
-    const rescued = rescueMathBlocksFromStep(
-      step.explanation,
-      step.mathLatex,
-      cleanHeading
-    );
-
-    return {
-      ...step,
-      stepNumber: idx + 1,
-      title: cleanProseText(step.title),
-      boardHeading: cleanHeading,
-      explanation: rescued.explanation,
-      mathLatex: rescued.mathLatex,
-      whyThisStep: cleanOptionalProse(step.whyThisStep),
-      takeaway: cleanOptionalProse(step.takeaway),
-      priorityTag: step.priorityTag ?? null,
-      ncertKeywords: (step.ncertKeywords ?? []).map(cleanProseText),
-      microBreakdown: (step.microBreakdown ?? []).map(cleanProseText),
-      boardLines: (step.boardLines ?? []).map(cleanProseText),
-      highlightFormula: cleanHighlightFormula(step.highlightFormula),
-      realLifeExample: cleanOptionalProse(step.realLifeExample),
-      diagramFocus: cleanOptionalString(step.diagramFocus),
-      noteHeading: cleanProseText(step.noteHeading),
-      noteBullets: step.noteBullets.map(cleanProseText),
-      speech: repairLatexControlChars(step.speech),
-      voiceScript:
-        req.language === "hinglish"
-          ? repairLatexControlChars(step.voiceScript?.trim() || step.speech)
-          : repairLatexControlChars(step.speech),
-    };
-  });
+  const resolvedMode: LessonPlan["mode"] = isProblem ? "problem" : "concept";
+  const sanitizedSteps = lesson.steps.map((step, idx) =>
+    sanitizeSingleStep(step, idx, req.language)
+  );
 
   const rawNeedsDiagram =
-    resolvedMode === "problem" ? false : explicitDiagram || lesson.needsDiagram;
+    resolvedMode === "problem" || isFormulaSheet
+      ? false
+      : explicitDiagram || lesson.needsDiagram;
   const needsDiagram =
     rawNeedsDiagram &&
     !isAbstractTheoryTopic(req.topic, lesson.diagramTitle || lesson.title);
@@ -1521,6 +1987,9 @@ function sanitizeLesson(
     ...lesson,
     mode: resolvedMode,
     classLevel: req.classLevel,
+    pacingTier: lesson.pacingTier ?? pacing?.tier ?? "standard",
+    estimatedMinutes:
+      lesson.estimatedMinutes ?? pacing?.estimatedMinutes ?? 4.5,
     title: cleanProseText(lesson.title),
     summary: cleanProseText(lesson.summary),
     problemStatement: cleanOptionalProse(lesson.problemStatement),
@@ -1538,8 +2007,14 @@ function sanitizeLesson(
         meaning: cleanProseText(g.meaning),
       };
     }),
-    finalAnswer: sanitizeFinalAnswer(lesson.finalAnswer),
-    verificationNote: cleanOptionalProse(lesson.verificationNote),
+    finalAnswer:
+      resolvedMode === "problem"
+        ? sanitizeFinalAnswer(lesson.finalAnswer)
+        : null,
+    verificationNote:
+      resolvedMode === "problem"
+        ? cleanOptionalProse(lesson.verificationNote)
+        : null,
     needsDiagram,
     diagramTitle:
       cleanOptionalString(lesson.diagramTitle) ??
@@ -1579,7 +2054,9 @@ function sanitizeLesson(
       coreDefinition: cleanProseText(lesson.examNotes.coreDefinition),
       flowSummary: (lesson.examNotes.flowSummary ?? []).map(cleanProseText),
       examAnswer: cleanOptionalProse(lesson.examNotes.examAnswer),
-      keyFormulas: (lesson.examNotes.keyFormulas ?? []).map(cleanProseText),
+      keyFormulas: (lesson.examNotes.keyFormulas ?? []).map(
+        (f) => cleanHighlightFormula(f) ?? cleanProseText(f)
+      ),
       comparisonRows: (lesson.examNotes.comparisonRows ?? []).map((row) =>
         row.map(cleanProseText)
       ),
@@ -1600,8 +2077,572 @@ function sanitizeLesson(
       explanation: cleanProseText(q.explanation),
       answerIndex: Math.min(Math.max(0, q.answerIndex), q.options.length - 1),
     })),
+    recapRows: (lesson.recapRows ?? []).map((row) => ({
+      concept: cleanProseText(row.concept),
+      keyPoint: cleanProseText(row.keyPoint),
+      formulaOrExample: cleanOptionalProse(row.formulaOrExample),
+    })),
+    nextTopicSuggestion: cleanOptionalProse(lesson.nextTopicSuggestion),
   };
 }
+
+// ============================================================================
+// 2-STAGE FAST CLASSROOM ENGINE (Stage 1: Roadmap -> Stage 2: Beat Step -> Wrapup)
+// ============================================================================
+
+export async function generateLessonRoadmapWithGemini(
+  req: TeachRequest
+): Promise<{ roadmap: LessonRoadmap; model: string }> {
+  const ai = createAiClient();
+  const explicitDiagram = detectExplicitDiagramRequest(req.topic);
+  const isProblem = detectProblemInput(req.topic);
+  const isFormulaSheet = !isProblem && detectFormulaSheetRequest(req.topic);
+  const pacing = classifyLessonPacing(req, isProblem, isFormulaSheet);
+  const models = getTextModelChain();
+
+  const teacherName = req.teacherId === "aarav" ? "Aarav Sir" : "Ananya Ma'am";
+  const langRule =
+    req.language === "hindi"
+      ? "Write summary, conceptIntuition, and step goals in crisp Devanagari Hindi (exact English NCERT terms allowed)."
+      : req.language === "english"
+        ? "Write summary, conceptIntuition, and step goals in crisp Indian English."
+        : "Write summary, conceptIntuition, and step goals in natural conversational Roman-Hindi Hinglish + exact English NCERT terms (use Hindi verbs like hai, hota hai, samjhenge).";
+
+  const systemInstruction = [
+    `You are ${teacherName}, planning a fast interactive K-12 classroom lesson for Class ${req.classLevel} (${req.subject}).`,
+    langRule,
+    `PACING TIER: "${pacing.tier}" (${pacing.durationLabel}). Create ${pacing.stepRange} crisp, progressive steps whose estimatedSec total stays within ${pacing.durationLabel}.`,
+    isProblem
+      ? "MODE='problem': Copy exact question into problemStatement (wrap math in $...$), fill givenData, set needsDiagram=false."
+      : explicitDiagram
+        ? "MODE='concept': Set needsDiagram=true with a 2-4 word English diagramSearchQuery and 4-6 diagramLabels."
+        : "MODE='concept': Set needsDiagram=true ONLY for concrete physical/anatomical/circuit/optical structures with an NCERT diagram; else false.",
+    `SUBJECT ACCURACY: If "${req.topic}" clearly belongs to another NCERT subject than "${req.subject}", set "subject" to the true NCERT subject and syllabusCheck.status="different_subject".`,
+    "Also suggest 1 connected next NCERT chapter/topic in 'nextTopicSuggestion' (e.g. for Ohm's Law -> 'Current Electricity').",
+    "STRICT JSON: Double-escape LaTeX backslashes. Return ONLY valid JSON matching:",
+    `{
+  "mode": "problem" | "concept",
+  "syllabusCheck": { "status": "in_syllabus" | "foundation_lower_class" | "advanced_higher_class" | "different_subject", "message": string | null, "recommendedTopics": string[] },
+  "title": string,
+  "subject": string,
+  "classLevel": number,
+  "summary": string,
+  "problemStatement": string | null,
+  "conceptIntuition": string | null,
+  "givenData": [{ "symbol": string, "value": string, "meaning": string }],
+  "pacingTier": "quick" | "standard" | "deep",
+  "estimatedMinutes": number,
+  "needsDiagram": boolean,
+  "diagramTitle": string | null,
+  "diagramSearchQuery": string | null,
+  "diagramPrompt": string | null,
+  "diagramLabels": [{ "name": string, "role": string }],
+  "visualSpec": {
+    "type": "galvanic_cell" | "function_plot" | "linear_program" | "electric_field",
+    "title": string,
+    "caption": string | null,
+    "galvanicCell": object | null,
+    "functionPlot": object | null,
+    "linearProgram": object | null,
+    "electricField": object | null
+  } | null,
+  "steps": [
+    {
+      "stepNumber": number,
+      "title": string,
+      "goal": string,
+      "estimatedSec": number,
+      "diagramFocus": string | null
+    }
+  ],
+  "nextTopicSuggestion": string | null
+}`,
+  ].join("\n");
+
+  const userPrompt = `Build a fast lesson roadmap for "${req.topic}" (Class ${req.classLevel}, ${req.subject}, ${req.examMode} mode, ${req.language}) with ${pacing.stepRange} steps (${pacing.durationLabel}).`;
+
+  let lastError: GeminiServiceError | null = null;
+
+  for (let i = 0; i < models.length; i++) {
+    const model = models[i];
+    const started = Date.now();
+    try {
+      const rawText = await generateJsonTextFast({
+        ai,
+        model,
+        contents: userPrompt,
+        systemInstruction,
+        temperature: 0.2,
+        maxOutputTokens: 1300,
+        thinkingBudget: 0,
+        timeoutMs: i === 0 ? 12_000 : 10_000,
+        label: `${model}-roadmap`,
+      });
+
+      if (!rawText) continue;
+
+      const parsedJson = safeParseAiJson(rawText) as Record<string, unknown>;
+      if (Array.isArray(parsedJson?.steps) && parsedJson.steps.length > 5) {
+        parsedJson.steps = parsedJson.steps.slice(0, 5);
+      }
+
+      const validated = LessonRoadmapSchema.safeParse(parsedJson);
+      if (!validated.success) {
+        const issue = validated.error.issues[0];
+        console.warn(
+          `[roadmap] ${model} schema issue: ${issue?.path.join(".")}: ${issue?.message}`
+        );
+        lastError = new GeminiServiceError(
+          "INVALID_AI_OUTPUT",
+          502,
+          "Roadmap format adhoora aaya. Dubara try karo."
+        );
+        continue;
+      }
+
+      const rm = validated.data;
+      const resolvedMode: LessonRoadmap["mode"] = isProblem
+        ? "problem"
+        : "concept";
+      const rawNeedsDiagram =
+        resolvedMode === "problem" || isFormulaSheet
+          ? false
+          : explicitDiagram || rm.needsDiagram;
+      const needsDiagram =
+        rawNeedsDiagram &&
+        !isAbstractTheoryTopic(req.topic, rm.diagramTitle || rm.title);
+      const resolvedVisual =
+        getValidatedVisualSpec(rm.visualSpec, req.topic) ??
+        inferVisualFallback(req.topic);
+
+      const sanitizedRoadmap: LessonRoadmap = {
+        ...rm,
+        mode: resolvedMode,
+        classLevel: req.classLevel,
+        pacingTier: pacing.tier,
+        estimatedMinutes: Math.max(
+          1.5,
+          Math.min(8, rm.estimatedMinutes || pacing.estimatedMinutes)
+        ),
+        title: cleanProseText(rm.title),
+        summary: cleanProseText(rm.summary),
+        problemStatement: cleanOptionalProse(rm.problemStatement),
+        conceptIntuition: cleanOptionalProse(rm.conceptIntuition),
+        givenData: (rm.givenData ?? []).map((g) => ({
+          symbol: cleanProseText(g.symbol),
+          value: cleanProseText(g.value),
+          meaning: cleanProseText(g.meaning),
+        })),
+        needsDiagram,
+        diagramTitle:
+          cleanOptionalString(rm.diagramTitle) ??
+          repairLatexControlChars(rm.title),
+        diagramSearchQuery: cleanOptionalString(rm.diagramSearchQuery),
+        diagramPrompt: cleanOptionalString(rm.diagramPrompt),
+        diagramLabels: (rm.diagramLabels ?? []).map((l) => ({
+          name: cleanProseText(l.name),
+          role: cleanProseText(l.role),
+        })),
+        visualSpec: resolvedVisual,
+        syllabusCheck: rm.syllabusCheck
+          ? {
+              ...rm.syllabusCheck,
+              message: cleanOptionalProse(rm.syllabusCheck.message),
+              recommendedTopics: (rm.syllabusCheck.recommendedTopics ?? []).map(
+                cleanProseText
+              ),
+            }
+          : undefined,
+        steps: rm.steps.map((s, idx) => ({
+          stepNumber: idx + 1,
+          title: cleanProseText(s.title),
+          goal: cleanProseText(s.goal),
+          estimatedSec: Math.max(25, Math.min(150, s.estimatedSec || 60)),
+          diagramFocus: cleanOptionalString(s.diagramFocus),
+        })),
+        nextTopicSuggestion: cleanOptionalProse(rm.nextTopicSuggestion),
+      };
+
+      console.log(
+        `[roadmap] ${model} (${pacing.tier}, ${sanitizedRoadmap.steps.length} steps) OK in ${Date.now() - started}ms`
+      );
+      return { roadmap: sanitizedRoadmap, model };
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      console.warn(
+        `[roadmap] ${model} FAIL (${Date.now() - started}ms): ${rawMsg.slice(0, 180)}`
+      );
+      if (/api[_\s-]?key|401|403|permission|unauth/i.test(rawMsg)) {
+        throw new GeminiServiceError(
+          "AUTH_ERROR",
+          401,
+          "GEMINI_API_KEY invalid ya unauthorized hai."
+        );
+      }
+      if (/503|429|quota|rate limit|TIMEOUT:/i.test(rawMsg)) {
+        markModelUnhealthy(model);
+      }
+      lastError = new GeminiServiceError(
+        /429|quota|rate limit/i.test(rawMsg) ? "RATE_LIMITED" : "UPSTREAM_ERROR",
+        /429|quota|rate limit/i.test(rawMsg) ? 429 : 503,
+        formatReadableError(rawMsg)
+      );
+    }
+  }
+
+  throw (
+    lastError ??
+    new GeminiServiceError(
+      "UPSTREAM_ERROR",
+      502,
+      "Lesson plan generate nahi ho paaya. Dubara try karo."
+    )
+  );
+}
+
+export async function generateLessonStepWithGemini(
+  req: TeachStepRequest
+): Promise<{ step: LessonStep; model: string }> {
+  const ai = createAiClient();
+  const isProblem = req.mode === "problem";
+  const pacing = getPacingConfigForTier(req.pacingTier, isProblem, false);
+  const models = getTextModelChain();
+
+  const teacherVoice =
+    req.teacherId === "aarav"
+      ? "You are Aarav Sir — India's clearest, warmest NCERT/JEE/NEET mentor."
+      : "You are Ananya Ma'am — an empathetic, crystal-clear Indian NCERT teacher.";
+
+  const langRule =
+    req.language === "hindi"
+      ? `LANGUAGE (Devanagari Hindi): Write all prose and beat speech in natural Devanagari Hindi + accurate NCERT terms. Set every voiceScript to null.`
+      : req.language === "english"
+        ? `LANGUAGE (Indian English): Write all prose and beat speech strictly in warm, crisp Indian English (zero Hindi words). Set every voiceScript to null.`
+        : [
+            "LANGUAGE (STRICT HINGLISH): Write explanation, boardLines, beat.text, whyThisStep, takeaway, noteBullets, and beat.speech in natural conversational Roman-Hindi Hinglish + exact English NCERT terms (use Hindi verbs like hai, hota hai, karte hain).",
+            `BEAT VOICE SCRIPT: For EVERY beat in 'beats[]', write a warm, human spoken 'voiceScript' (${pacing.beatWords}, 1-2 short natural sentences) in conversational Devanagari Hindi + English NCERT terms, with commas for breathing pauses, ZERO LaTeX backslashes, and under 500 characters.`,
+          ].join("\n");
+
+  const systemInstruction = [
+    teacherVoice,
+    langRule,
+    `TASK: Generate ONLY Step ${req.stepNumber} of ${req.totalSteps} for "${req.lessonTitle}" (Class ${req.classLevel} ${req.subject}).`,
+    `BEAT-BY-BEAT REVEAL (CRITICAL): Break this step into ${pacing.beatsPerStep} progressive 'beats'. Each beat appears on the board ONE BY ONE while you speak its exact lines:`,
+    `- Beat 1 introduces the core idea or formula; subsequent beats unpack symbols, real-life intuition, diagram part, or an exam trap.`,
+    `- Each beat.text must be 1 crisp, scannable notebook line (wrap math in $...$, bold key terms). Put pure LaTeX (NO $ or $$) in beat.mathLatex when kind='formula'.`,
+    `- Each beat.speech / beat.voiceScript must be ${pacing.beatWords} (1-2 natural spoken sentences) — warm Indian teacher tone, zero robotic bullet reading.`,
+    req.diagramLabels.length > 0
+      ? `DIAGRAM LABELS AVAILABLE: ${req.diagramLabels.join(", ")}. Set diagramFocus (step & beats) to an exact matching label name when relevant.`
+      : "No external diagram labels — set diagramFocus to null.",
+    isProblem
+      ? "PROBLEM MODE: Put complete vertical derivation steps in step.mathLatex using \\\\begin{aligned}...\\\\end{aligned} (NO $ or $$) without skipping arithmetic."
+      : "CONCEPT MODE: Keep explanation crisp (1-2 sentences) and put high-value memorable points in beats[].",
+    "ACCURACY: Double-check every sign, formula, unit, and NCERT fact. Double-escape EVERY LaTeX backslash in JSON strings.",
+    "Return ONLY valid JSON matching this single-step schema:",
+    `{
+  "stepNumber": ${req.stepNumber},
+  "title": string,
+  "boardHeading": string,
+  "explanation": string,
+  "mathLatex": string | null,
+  "whyThisStep": string | null,
+  "takeaway": string | null,
+  "priorityTag": "board_imp" | "exam_trap" | "diagram_must" | "formula_key" | "core_concept",
+  "ncertKeywords": string[],
+  "microBreakdown": string[],
+  "boardLines": string[],
+  "highlightFormula": string | null,
+  "realLifeExample": string | null,
+  "diagramFocus": string | null,
+  "noteHeading": string,
+  "noteBullets": string[],
+  "speech": string,
+  "voiceScript": string | null,
+  "beats": [
+    {
+      "beatId": "s${req.stepNumber}-b1",
+      "kind": "bullet" | "formula" | "example" | "trap" | "diagram_focus" | "table_row",
+      "label": string | null,
+      "text": string,
+      "highlightTerms": string[],
+      "mathLatex": string | null,
+      "diagramFocus": string | null,
+      "speech": string,
+      "voiceScript": string | null
+    }
+  ]
+}`,
+  ].join("\n");
+
+  const userPrompt = [
+    `Original Request: "${req.topic}"`,
+    `Step ${req.stepNumber}/${req.totalSteps}: "${req.stepTitle}"`,
+    `Step Goal: ${req.stepGoal}`,
+    req.previousStepTitles.length > 0
+      ? `Already Covered: ${req.previousStepTitles.join(" -> ")} (do NOT repeat these).`
+      : "This is Step 1 — start with an engaging 1-line hook.",
+    req.diagramFocusHint ? `Diagram Focus Hint: ${req.diagramFocusHint}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  let lastError: GeminiServiceError | null = null;
+
+  for (let i = 0; i < models.length; i++) {
+    const model = models[i];
+    const started = Date.now();
+    try {
+      const rawText = await generateJsonTextFast({
+        ai,
+        model,
+        contents: userPrompt,
+        systemInstruction,
+        temperature: isProblem ? 0.15 : 0.28,
+        maxOutputTokens: 1900,
+        thinkingBudget: isProblem ? 128 : 0,
+        timeoutMs: i === 0 ? 16_000 : 12_000,
+        label: `${model}-step-${req.stepNumber}`,
+      });
+
+      if (!rawText) continue;
+
+      const parsedJson = safeParseAiJson(rawText);
+      const validated = LessonStepSchema.safeParse(parsedJson);
+      if (!validated.success) {
+        const issue = validated.error.issues[0];
+        console.warn(
+          `[step ${req.stepNumber}] ${model} schema issue: ${issue?.path.join(".")}: ${issue?.message}`
+        );
+        lastError = new GeminiServiceError(
+          "INVALID_AI_OUTPUT",
+          502,
+          "Step content adhoora aaya. Dubara try karo."
+        );
+        continue;
+      }
+
+      const sanitized = sanitizeSingleStep(
+        validated.data,
+        req.stepNumber - 1,
+        req.language
+      );
+
+      console.log(
+        `[step ${req.stepNumber}/${req.totalSteps}] ${model} (${sanitized.beats?.length ?? 0} beats) OK in ${Date.now() - started}ms`
+      );
+      return { step: sanitized, model };
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      console.warn(
+        `[step ${req.stepNumber}] ${model} FAIL (${Date.now() - started}ms): ${rawMsg.slice(0, 180)}`
+      );
+      if (/api[_\s-]?key|401|403|permission|unauth/i.test(rawMsg)) {
+        throw new GeminiServiceError(
+          "AUTH_ERROR",
+          401,
+          "GEMINI_API_KEY invalid ya unauthorized hai."
+        );
+      }
+      if (/503|429|quota|rate limit|TIMEOUT:/i.test(rawMsg)) {
+        markModelUnhealthy(model);
+      }
+      lastError = new GeminiServiceError(
+        /429|quota|rate limit/i.test(rawMsg) ? "RATE_LIMITED" : "UPSTREAM_ERROR",
+        /429|quota|rate limit/i.test(rawMsg) ? 429 : 503,
+        formatReadableError(rawMsg)
+      );
+    }
+  }
+
+  throw (
+    lastError ??
+    new GeminiServiceError(
+      "UPSTREAM_ERROR",
+      502,
+      `Step ${req.stepNumber} load nahi ho paaya. Dubara try karo.`
+    )
+  );
+}
+
+export async function generateLessonWrapupWithGemini(
+  req: TeachWrapupRequest
+): Promise<{ wrapup: LessonWrapup; model: string }> {
+  const ai = createAiClient();
+  const isProblem = req.mode === "problem";
+  const models = getTextModelChain();
+
+  const langRule =
+    req.language === "hindi"
+      ? "Write explanations, recapRows, commonMistakes, memoryTrick, and quickChecks in natural Devanagari Hindi."
+      : req.language === "english"
+        ? "Write everything in crisp Indian English."
+        : "Write explanations, recapRows, commonMistakes, memoryTrick, and quickChecks in natural Hinglish; keep examNotes.coreDefinition and examNotes.examAnswer in crisp Board-Exam English.";
+
+  const systemInstruction = [
+    `Create the end-of-lesson wrap-up (Check Question, Recap Table, Revision Notes) for "${req.lessonTitle}" (Class ${req.classLevel} ${req.subject}).`,
+    langRule,
+    "Include 1-2 high-clarity conceptual MCQs in 'quickChecks' (test real understanding, not trivia), 3-5 crisp rows in 'recapRows' for a row-by-row summary table, 3-5 'keyTerms', complete 'examNotes', and 1 connected next NCERT topic in 'nextTopicSuggestion'.",
+    isProblem
+      ? "PROBLEM MODE: Provide verified 'finalAnswer' and 1-line 'verificationNote'. Set workedExample=null."
+      : "CONCEPT MODE: Set finalAnswer=null, verificationNote=null. Include workedExample ONLY if numerical/math concept fits cleanly; else null.",
+    "Wrap EVERY math/chemical formula in $...$ and double-escape LaTeX backslashes in JSON.",
+    "Return ONLY valid JSON matching:",
+    `{
+  "finalAnswer": string | null,
+  "verificationNote": string | null,
+  "workedExample": { "title": string, "problem": string, "steps": string[], "finalAnswer": string } | null,
+  "examNotes": {
+    "coreDefinition": string,
+    "flowSummary": string[],
+    "examAnswer": string | null,
+    "keyFormulas": string[],
+    "comparisonTitle": string | null,
+    "comparisonHeaders": string[],
+    "comparisonRows": string[][],
+    "commonMistakes": string[],
+    "memoryTrick": string | null,
+    "boardExamTip": string | null
+  },
+  "keyTerms": [{ "term": string, "definition": string }],
+  "quickChecks": [{ "question": string, "options": string[], "answerIndex": number, "explanation": string }],
+  "recapRows": [{ "concept": string, "keyPoint": string, "formulaOrExample": string | null }],
+  "nextTopicSuggestion": string | null
+}`,
+  ].join("\n");
+
+  const userPrompt = [
+    `Topic: "${req.topic}"`,
+    `Steps Taught: ${req.stepHeadings.join(" | ") || req.lessonTitle}`,
+    req.finalAnswer ? `Solved Answer Hint: ${req.finalAnswer}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  let lastError: GeminiServiceError | null = null;
+
+  for (let i = 0; i < models.length; i++) {
+    const model = models[i];
+    const started = Date.now();
+    try {
+      const rawText = await generateJsonTextFast({
+        ai,
+        model,
+        contents: userPrompt,
+        systemInstruction,
+        temperature: 0.2,
+        maxOutputTokens: 1900,
+        thinkingBudget: 0,
+        timeoutMs: i === 0 ? 16_000 : 12_000,
+        label: `${model}-wrapup`,
+      });
+
+      if (!rawText) continue;
+
+      const parsedJson = safeParseAiJson(rawText);
+      const validated = LessonWrapupSchema.safeParse(parsedJson);
+      if (!validated.success) {
+        const issue = validated.error.issues[0];
+        console.warn(
+          `[wrapup] ${model} schema issue: ${issue?.path.join(".")}: ${issue?.message}`
+        );
+        lastError = new GeminiServiceError(
+          "INVALID_AI_OUTPUT",
+          502,
+          "Wrapup notes adhoore aaye."
+        );
+        continue;
+      }
+
+      const w = validated.data;
+      const sanitizedWrapup: LessonWrapup = {
+        finalAnswer: isProblem ? sanitizeFinalAnswer(w.finalAnswer) : null,
+        verificationNote: isProblem
+          ? cleanOptionalProse(w.verificationNote)
+          : null,
+        workedExample: w.workedExample
+          ? {
+              title: cleanProseText(w.workedExample.title),
+              problem: cleanProseText(w.workedExample.problem),
+              steps: w.workedExample.steps.map((s) =>
+                cleanProseText(s).replace(/^step\s*\d+\s*[:.\-\u2013]\s*/i, "")
+              ),
+              finalAnswer:
+                sanitizeFinalAnswer(w.workedExample.finalAnswer) ??
+                cleanProseText(w.workedExample.finalAnswer),
+            }
+          : null,
+        examNotes: {
+          ...w.examNotes,
+          coreDefinition: cleanProseText(w.examNotes.coreDefinition),
+          flowSummary: (w.examNotes.flowSummary ?? []).map(cleanProseText),
+          examAnswer: cleanOptionalProse(w.examNotes.examAnswer),
+          keyFormulas: (w.examNotes.keyFormulas ?? []).map(
+            (f) => cleanHighlightFormula(f) ?? cleanProseText(f)
+          ),
+          comparisonRows: (w.examNotes.comparisonRows ?? []).map((row) =>
+            row.map(cleanProseText)
+          ),
+          commonMistakes: (w.examNotes.commonMistakes ?? []).map(cleanProseText),
+          memoryTrick: cleanOptionalProse(w.examNotes.memoryTrick),
+          boardExamTip: cleanOptionalProse(w.examNotes.boardExamTip),
+        },
+        keyTerms: (w.keyTerms ?? []).map((kt) => ({
+          term: cleanProseText(kt.term),
+          definition: cleanProseText(kt.definition),
+        })),
+        quickChecks: (w.quickChecks ?? []).map((q) => ({
+          ...q,
+          question: cleanProseText(q.question),
+          options: q.options.map(cleanProseText),
+          explanation: cleanProseText(q.explanation),
+          answerIndex: Math.min(Math.max(0, q.answerIndex), q.options.length - 1),
+        })),
+        recapRows: (w.recapRows ?? []).map((row) => ({
+          concept: cleanProseText(row.concept),
+          keyPoint: cleanProseText(row.keyPoint),
+          formulaOrExample: cleanOptionalProse(row.formulaOrExample),
+        })),
+        nextTopicSuggestion: cleanOptionalProse(w.nextTopicSuggestion),
+      };
+
+      console.log(`[wrapup] ${model} OK in ${Date.now() - started}ms`);
+      return { wrapup: sanitizedWrapup, model };
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      console.warn(
+        `[wrapup] ${model} FAIL (${Date.now() - started}ms): ${rawMsg.slice(0, 180)}`
+      );
+      if (/api[_\s-]?key|401|403|permission|unauth/i.test(rawMsg)) {
+        throw new GeminiServiceError(
+          "AUTH_ERROR",
+          401,
+          "GEMINI_API_KEY invalid ya unauthorized hai."
+        );
+      }
+      if (/503|429|quota|rate limit|TIMEOUT:/i.test(rawMsg)) {
+        markModelUnhealthy(model);
+      }
+      lastError = new GeminiServiceError(
+        /429|quota|rate limit/i.test(rawMsg) ? "RATE_LIMITED" : "UPSTREAM_ERROR",
+        /429|quota|rate limit/i.test(rawMsg) ? 429 : 503,
+        formatReadableError(rawMsg)
+      );
+    }
+  }
+
+  throw (
+    lastError ??
+    new GeminiServiceError(
+      "UPSTREAM_ERROR",
+      502,
+      "Revision wrap-up generate nahi ho paaya."
+    )
+  );
+}
+
+// ============================================================================
+// LEGACY FULL-LESSON GENERATOR (kept intact for backward compatibility)
+// ============================================================================
 
 export async function generateLessonWithGemini(
   req: TeachRequest
@@ -1609,44 +2650,53 @@ export async function generateLessonWithGemini(
   const ai = createAiClient();
   const explicitDiagram = detectExplicitDiagramRequest(req.topic);
   const isProblem = detectProblemInput(req.topic);
+  const isFormulaSheet = !isProblem && detectFormulaSheetRequest(req.topic);
+  const pacing = classifyLessonPacing(req, isProblem, isFormulaSheet);
   const models = getTextModelChain();
   const systemInstruction = buildLessonSystemInstruction(
     req,
     isProblem,
-    explicitDiagram
+    explicitDiagram,
+    isFormulaSheet,
+    pacing
   );
+
+  const hinglishReminder =
+    req.language === "hinglish"
+      ? "CRITICAL LANGUAGE RULE: Write explanation, boardLines, whyThisStep, takeaway, and noteBullets strictly in natural conversational Roman-Hindi Hinglish (with Hindi verbs like hai, hota hai, karte hain — NEVER pure English sentences). "
+      : "";
 
   let lastError: GeminiServiceError | null = null;
 
   for (let i = 0; i < models.length; i++) {
     const model = models[i];
-    const timeoutMs = i === 0 ? 45_000 : 35_000;
+    const timeoutMs =
+      i === 0 ? pacing.timeoutFirstMs : pacing.timeoutFallbackMs;
     const started = Date.now();
 
     try {
       const promptText = isProblem
-        ? `Solve concisely & accurately in ${req.language}. Keep 'explanation' to 1-2 short plain sentences (put ALL \\begin{aligned} math ONLY inside 'mathLatex'). Include priorityTag on every step and verificationNote:\n\n${req.topic}`
-        : `Teach "${req.topic}" for Class ${req.classLevel} (${req.subject}) strictly in ${req.language} in 3-4 crisp steps with **bold NCERT keywords** and examNotes. ${
-            explicitDiagram
-              ? "Set needsDiagram=true with a 2-4 word English diagramSearchQuery and diagramLabels."
-              : "Set needsDiagram=true ONLY for concrete physical/anatomical structures."
-          }`;
+        ? `Solve clearly & accurately in ${req.language}. ${hinglishReminder}${pacing.promptHint} Keep 'explanation' to 1-2 short plain sentences (put ALL \\begin{aligned} math and full intermediate simplification ONLY inside 'mathLatex'). Include priorityTag on every step and verificationNote:\n\n${req.topic}`
+        : isFormulaSheet
+          ? `Create a COMPLETE, ACCURATE Class ${req.classLevel} (${req.subject}) NCERT reference/formula sheet for "${req.topic}" strictly in ${req.language}. ${hinglishReminder}${pacing.promptHint} Cover EVERY standard formula, identity, property, or reaction in 4-5 well-organized category steps with ZERO repetition and verified signs/domains. Put grouped formulas in 'mathLatex' and wrap all inline math in $...$.`
+          : `Teach "${req.topic}" for Class ${req.classLevel} (${req.subject}) strictly in ${req.language} in ${pacing.stepRange} well-paced steps (${pacing.durationLabel}) with **bold NCERT keywords** and accurate examNotes. ${hinglishReminder}${pacing.promptHint} ${
+              explicitDiagram
+                ? "Set needsDiagram=true with a 2-4 word English diagramSearchQuery and 4-6 diagramLabels."
+                : "Set needsDiagram=true ONLY for concrete physical/anatomical structures."
+            }`;
 
-      const response = await withTimeout(
-        ai.models.generateContent({
-          model,
-          contents: promptText,
-          config: {
-            systemInstruction,
-            responseMimeType: "application/json",
-            temperature: isProblem ? 0.15 : 0.3,
-          },
-        }),
+      const rawText = await generateJsonTextFast({
+        ai,
+        model,
+        contents: promptText,
+        systemInstruction,
+        temperature: isProblem || isFormulaSheet ? 0.15 : 0.28,
+        maxOutputTokens: pacing.maxOutputTokens,
+        thinkingBudget: pacing.thinkingBudget,
         timeoutMs,
-        model
-      );
+        label: model,
+      });
 
-      const rawText = typeof response.text === "string" ? response.text : "";
       if (!rawText) {
         lastError = new GeminiServiceError(
           "INVALID_AI_OUTPUT",
@@ -1688,15 +2738,22 @@ export async function generateLessonWithGemini(
         continue;
       }
 
+      const modeLabel = isProblem
+        ? "problem"
+        : isFormulaSheet
+          ? "formula_sheet"
+          : "concept";
       console.log(
-        `[teach] ${model} (${isProblem ? "problem" : "concept"}) OK in ${Date.now() - started}ms`
+        `[teach] ${model} (${modeLabel}/${pacing.tier}) OK in ${Date.now() - started}ms`
       );
       return {
         lesson: sanitizeLesson(
           validated.data,
           req,
           isProblem,
-          explicitDiagram
+          explicitDiagram,
+          isFormulaSheet,
+          pacing
         ),
         model,
       };
@@ -1859,9 +2916,37 @@ export async function generateSpeechWithGemini(input: {
   throw new GeminiServiceError("UPSTREAM_ERROR", 502, lastMsg);
 }
 
+function buildDoubtCacheKey(req: DoubtRequest): string {
+  const norm = (val: string | number | null | undefined) =>
+    String(val ?? "")
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, " ");
+
+  return [
+    norm(req.kind),
+    norm(req.classLevel),
+    norm(req.subject),
+    norm(req.language),
+    norm(req.teacherId),
+    norm(req.lessonTitle),
+    norm(req.question),
+  ].join("::");
+}
+
 export async function answerStepDoubtWithGemini(
   req: DoubtRequest
 ): Promise<{ answer: string; quickTip: string | null; model: string }> {
+  const cacheKey = buildDoubtCacheKey(req);
+  const cached = doubtCache.get(cacheKey);
+  if (cached && Date.now() < cached.expiresAt) {
+    return {
+      answer: cached.answer,
+      quickTip: cached.quickTip,
+      model: cached.model,
+    };
+  }
+
   const ai = createAiClient();
   const models = getTextModelChain();
 
@@ -1871,14 +2956,14 @@ export async function answerStepDoubtWithGemini(
       ? "Write strictly in clear, warm Devanagari Hindi (exact NCERT scientific terms stay accurate)."
       : req.language === "english"
         ? "Write strictly in clear, warm Indian English."
-        : "Write in natural conversational Hinglish (Roman Hindi grammar + exact English NCERT terms).";
+        : "Write strictly in natural conversational Hinglish (Roman Hindi verbs/connectors like hai, hota hai, matlab, isliye + exact English NCERT terms). NEVER write pure English sentences.";
 
   const systemInstruction = [
     `You are ${teacherName}, answering a student's live in-class doubt for Class ${req.classLevel} (${req.subject}).`,
     langInstruction,
     req.kind === "keyword"
       ? "TASK: Explain the NCERT keyword in 2 crisp, beginner-friendly sentences in context of this lesson, plus a 1-sentence memory/exam tip in 'quickTip'."
-      : "TASK: Answer the student's specific doubt about the current step in 3 to 4 crisp, direct sentences with zero fluff, plus a 1-sentence analogy or exam warning in 'quickTip'.",
+      : "TASK: Answer the student's specific doubt about the current step in 2 to 3 crisp, direct sentences with zero fluff, plus a 1-sentence analogy or exam warning in 'quickTip'.",
     "LATEX RULE: Wrap any math/chemical formula in $...$ and DOUBLE-ESCAPE LaTeX backslashes in JSON strings.",
     'Return ONLY valid JSON: { "answer": string, "quickTip": string | null }',
   ].join("\n");
@@ -1899,21 +2984,18 @@ export async function answerStepDoubtWithGemini(
   for (const model of models) {
     const started = Date.now();
     try {
-      const response = await withTimeout(
-        ai.models.generateContent({
-          model,
-          contents: userPrompt,
-          config: {
-            systemInstruction,
-            responseMimeType: "application/json",
-            temperature: 0.25,
-          },
-        }),
-        18_000,
-        `${model}-doubt`
-      );
+      const rawText = await generateJsonTextFast({
+        ai,
+        model,
+        contents: userPrompt,
+        systemInstruction,
+        temperature: 0.25,
+        maxOutputTokens: 500,
+        thinkingBudget: 0,
+        timeoutMs: 10_000,
+        label: `${model}-doubt`,
+      });
 
-      const rawText = typeof response.text === "string" ? response.text : "";
       if (!rawText) continue;
 
       const parsed = safeParseAiJson(rawText) as {
@@ -1923,14 +3005,25 @@ export async function answerStepDoubtWithGemini(
       const cleanAnswer = cleanOptionalProse(parsed.answer);
       if (!cleanAnswer) continue;
 
-      console.log(
-        `[doubt] ${model} (${req.kind}) OK in ${Date.now() - started}ms`
-      );
-      return {
+      const result = {
         answer: cleanAnswer,
         quickTip: cleanOptionalProse(parsed.quickTip),
         model,
       };
+
+      if (doubtCache.size >= DOUBT_CACHE_MAX) {
+        const oldestKey = doubtCache.keys().next().value;
+        if (oldestKey !== undefined) doubtCache.delete(oldestKey);
+      }
+      doubtCache.set(cacheKey, {
+        ...result,
+        expiresAt: Date.now() + DOUBT_CACHE_TTL_MS,
+      });
+
+      console.log(
+        `[doubt] ${model} (${req.kind}) OK in ${Date.now() - started}ms`
+      );
+      return result;
     } catch (err) {
       const rawMsg = err instanceof Error ? err.message : String(err);
       console.warn(`[doubt] ${model} FAIL: ${rawMsg.slice(0, 180)}`);

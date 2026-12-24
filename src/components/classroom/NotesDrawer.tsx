@@ -18,7 +18,7 @@ import {
   Target,
   X,
 } from "lucide-react";
-import { MathText } from "@/components/math/MathText";
+import { MathBlock, MathText } from "@/components/math/MathText";
 import { cn } from "@/lib/utils";
 import type { LanguageMode } from "@/types/curriculum";
 import type {
@@ -38,6 +38,26 @@ export interface LessonRecordItem {
   diagramUrl: string | null;
   diagramError: string | null;
   diagramLoading: boolean;
+}
+
+function getDetailedDisclaimer(language: LanguageMode): string {
+  if (language === "hindi") {
+    return "Crackly एक AI ट्यूटर है और इससे गलतियाँ हो सकती हैं। ज़रूरी सूत्र, अंतिम उत्तर और परीक्षा अपडेट अपनी NCERT किताब या आधिकारिक वेबसाइट (cbse.gov.in, ncert.nic.in, nta.ac.in) से ज़रूर जांच लें।";
+  }
+  if (language === "english") {
+    return "Crackly is an AI tutor and can make mistakes. Please verify important formulas, final answers, and exam updates with your NCERT textbook or official portals (cbse.gov.in, ncert.nic.in, nta.ac.in).";
+  }
+  return "Crackly ek AI tutor hai aur isse galtiyan ho sakti hain. Important formulas, final answers aur exam updates apni NCERT textbook ya official websites (cbse.gov.in, ncert.nic.in, nta.ac.in) se zaroor check karein.";
+}
+
+function getShortPdfFooterNote(language: LanguageMode): string {
+  if (language === "hindi") {
+    return "AI द्वारा तैयार • NCERT से जांच लें";
+  }
+  if (language === "english") {
+    return "AI-generated • Verify with NCERT";
+  }
+  return "AI-generated • NCERT se verify karein";
 }
 
 export function inferStepPriorityTag(
@@ -121,6 +141,73 @@ export function ExamPriorityBadge({
       <span>{cfg.label}</span>
     </span>
   );
+}
+
+/**
+ * Converts plain-text formulas (like x^n, tan^-1(x), ∫, √) into KaTeX-ready $...$ strings
+ * while leaving already-wrapped LaTeX untouched.
+ */
+function normalizeFormulaText(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+
+  if (/\$[^$\n]+\$|\$\$[\s\S]*?\$\$/.test(trimmed)) {
+    return trimmed;
+  }
+
+  // Handle "Label: formula" pattern (e.g. "Power Rule: \int x^n dx = ...")
+  const colonIdx = trimmed.indexOf(":");
+  if (colonIdx > 1 && colonIdx < 42) {
+    const label = trimmed.slice(0, colonIdx).trim();
+    const expr = trimmed.slice(colonIdx + 1).trim();
+    if (expr && !/[=^_\\∫√]/.test(label)) {
+      return `**${label}:** ${normalizeFormulaText(expr)}`;
+    }
+  }
+
+  const converted = trimmed
+    .replace(/∫/g, "\\int ")
+    .replace(/∞/g, "\\infty")
+    .replace(/π/g, "\\pi")
+    .replace(/±/g, "\\pm ")
+    .replace(/≤/g, "\\le ")
+    .replace(/≥/g, "\\ge ")
+    .replace(/≠/g, "\\neq ")
+    .replace(/×/g, "\\times ")
+    .replace(/·/g, "\\cdot ")
+    .replace(/=>/g, "\\Rightarrow ")
+    .replace(/->/g, "\\rightarrow ")
+    .replace(/√\(([^)]+)\)/g, "\\sqrt{$1}")
+    .replace(/√([a-zA-Z0-9]+)/g, "\\sqrt{$1}")
+    .replace(/\b(sin|cos|tan|sec|csc|cot)\s*\^\s*-1\b/gi, "\\$1^{-1}")
+    .replace(/\bcosec\s*\^\s*-1\b/gi, "\\operatorname{cosec}^{-1}")
+    .replace(
+      /(?<!\\)\b(sin|cos|tan|sec|csc|cot|log|ln)\b(?=\s*[\^(\[a-zA-Z0-9])/g,
+      "\\$1"
+    )
+    .replace(/\^\(([^)]+)\)/g, "^{$1}")
+    .replace(/_\(([^)]+)\)/g, "_{$1}");
+
+  const looksLikeMath = /\\[a-zA-Z]+|[=^_]|\/[a-zA-Z0-9(]/.test(converted);
+  if (!looksLikeMath) return trimmed;
+
+  const nonMathProseWords = converted
+    .replace(/\\[a-zA-Z]+/g, " ")
+    .match(/\b(?!sin|cos|tan|sec|csc|cosec|cot|log|exp|lim|max|min|det|adj|mod|arc)[a-zA-Z]{4,}\b/gi);
+
+  if (nonMathProseWords && nonMathProseWords.length >= 2) {
+    return trimmed;
+  }
+
+  return `$${converted}$`;
+}
+
+function stripOuterMathDelimiters(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^\$\$\s*|\s*\$\$$/g, "")
+    .replace(/^\$\s*|\s*\$$/g, "")
+    .trim();
 }
 
 function RecallText({
@@ -307,6 +394,8 @@ export function buildPlainTextNotes(record: LessonRecordItem): string {
     plan.keyTerms.forEach((kt) => lines.push(`   • ${kt.term}: ${kt.definition}`));
   }
 
+  lines.push("", "—", getDetailedDisclaimer(record.language));
+
   return lines.join("\n");
 }
 
@@ -319,7 +408,8 @@ function escapeHtml(raw: string): string {
 }
 
 /**
- * Formats prose with **bold** while preserving $...$ and $$...$$ intact for KaTeX auto-render in PDF.
+ * Formats prose with **bold** while preserving $...$ and $$...$$ intact for KaTeX auto-render,
+ * and auto-wraps stray plain-text powers/inverse trig (e.g. x^n, tan^-1(x)) so raw text never leaks in PDF.
  */
 function formatRichHtml(raw: string): string {
   const segments = raw.split(/(\$\$[\s\S]*?\$\$|\$[^$\n]+\$)/g);
@@ -328,9 +418,35 @@ function formatRichHtml(raw: string): string {
       if (idx % 2 === 1) {
         return escapeHtml(seg);
       }
-      return escapeHtml(seg)
-        .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-        .replace(/\n/g, "<br />");
+
+      const upgraded = seg
+        .replace(
+          /\b(sin|cos|tan|sec|csc|cot)\s*\^\s*-1(?:\s*\(([^)]+)\))?/gi,
+          (_, fn: string, arg?: string) =>
+            arg ? `$\\${fn.toLowerCase()}^{-1}(${arg})$` : `$\\${fn.toLowerCase()}^{-1}$`
+        )
+        .replace(
+          /\b([a-zA-Z])\^(\{[^}]+\}|\([^)]+\)|-?\d+|[nmkx])\b/g,
+          (_, base: string, exp: string) => {
+            const cleanExp =
+              exp.startsWith("(") && exp.endsWith(")")
+                ? `{${exp.slice(1, -1)}}`
+                : exp.startsWith("{")
+                  ? exp
+                  : `{${exp}}`;
+            return `$${base}^${cleanExp}$`;
+          }
+        );
+
+      return upgraded
+        .split(/(\$[^$\n]+\$)/g)
+        .map((sub, subIdx) => {
+          if (subIdx % 2 === 1) return escapeHtml(sub);
+          return escapeHtml(sub)
+            .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+            .replace(/\n/g, "<br />");
+        })
+        .join("");
     })
     .join("");
 }
@@ -421,14 +537,12 @@ function captureLiveVisualForPdf(plan: LessonPlan): {
     "style",
     "width: 100%; max-height: 360px; height: auto; display: block; margin: 0 auto;"
   );
-  // Strip transient hover crosshairs/probes from the printed vector
   clone
     .querySelectorAll('[pointer-events="none"]')
     .forEach((node) => node.remove());
 
   const svgHtml = new XMLSerializer().serializeToString(clone);
 
-  // Capture companion LPP Corner-Point table if present
   let tableHtml: string | null = null;
   const wrapper = targetSvg.closest(".flex.flex-col");
   const tableEl = wrapper?.querySelector("table");
@@ -439,7 +553,23 @@ function captureLiveVisualForPdf(plan: LessonPlan): {
   return { svgHtml, tableHtml };
 }
 
-function openPrintableNotesWindow(record: LessonRecordItem) {
+function getInheritedKatexCssLinks(): string {
+  if (typeof document === "undefined") return "";
+  const links = Array.from(
+    document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')
+  )
+    .map((el) => el.href)
+    .filter((href) => /katex/i.test(href));
+
+  return links
+    .map((href) => `<link rel="stylesheet" href="${escapeHtml(href)}" />`)
+    .join("\n  ");
+}
+
+function openPrintableNotesWindow(
+  record: LessonRecordItem,
+  disclaimerOverride?: string
+) {
   if (typeof window === "undefined") return;
   const { plan, diagramUrl } = record;
   const win = window.open("", "_blank", "width=980,height=820");
@@ -449,11 +579,15 @@ function openPrintableNotesWindow(record: LessonRecordItem) {
   }
 
   const capturedVisual = captureLiveVisualForPdf(plan);
+  const inheritedKatexCss = getInheritedKatexCssLinks();
   const generatedDate = new Date().toLocaleDateString("en-IN", {
     day: "numeric",
     month: "short",
     year: "numeric",
   });
+  const disclaimerText =
+    disclaimerOverride?.trim() || getDetailedDisclaimer(record.language);
+  const shortFooterNote = getShortPdfFooterNote(record.language);
 
   // 1. Given Data Grid
   const givenHtml =
@@ -592,6 +726,10 @@ function openPrintableNotesWindow(record: LessonRecordItem) {
       const tag = inferStepPriorityTag(s, plan);
       const badge = priorityTagLabel(tag, plan.classLevel, plan.subject);
       const bullets = s.noteBullets.length > 0 ? s.noteBullets : s.boardLines;
+      const cleanLatex = s.mathLatex ? stripOuterMathDelimiters(s.mathLatex) : null;
+      const cleanHighlight = s.highlightFormula
+        ? normalizeFormulaText(s.highlightFormula)
+        : null;
 
       return `
         <div class="card step-card">
@@ -601,8 +739,8 @@ function openPrintableNotesWindow(record: LessonRecordItem) {
           </div>
           ${s.diagramFocus ? `<div class="focus-chip">Active Diagram Part: <strong>${escapeHtml(s.diagramFocus)}</strong></div>` : ""}
           ${s.explanation ? `<p class="step-exp">${formatRichHtml(s.explanation)}</p>` : ""}
-          ${s.mathLatex ? `<div class="math-box">$$${escapeHtml(s.mathLatex)}$$</div>` : ""}
-          ${s.highlightFormula ? `<div class="formula">${formatRichHtml(s.highlightFormula)}</div>` : ""}
+          ${cleanLatex ? `<div class="math-box">$$${escapeHtml(cleanLatex)}$$</div>` : ""}
+          ${cleanHighlight ? `<div class="formula">${formatRichHtml(cleanHighlight)}</div>` : ""}
           ${
             bullets.length > 0
               ? `<ul>${bullets.map((b) => `<li>${formatRichHtml(b)}</li>`).join("")}</ul>`
@@ -642,8 +780,13 @@ function openPrintableNotesWindow(record: LessonRecordItem) {
     plan.examNotes.keyFormulas.length > 0
       ? `<div class="section-block">
           <h2>Key Formulas & Identities</h2>
-          <div class="card">
-            <ul>${plan.examNotes.keyFormulas.map((f) => `<li>${formatRichHtml(f)}</li>`).join("")}</ul>
+          <div class="formula-grid">
+            ${plan.examNotes.keyFormulas
+              .map(
+                (f) =>
+                  `<div class="formula-item">${formatRichHtml(normalizeFormulaText(f))}</div>`
+              )
+              .join("")}
           </div>
         </div>`
       : "";
@@ -682,24 +825,42 @@ function openPrintableNotesWindow(record: LessonRecordItem) {
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>${escapeHtml(plan.title)} — Crackly Detailed Notes</title>
+  <title>${escapeHtml(plan.title)} — Crackly Study Notes</title>
+  ${inheritedKatexCss}
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
   <style>
-    @page { size: A4; margin: 13mm 14mm; }
+    /* margin: 0 removes Chrome/Edge browser-injected "about:blank" & timestamp headers/footers */
+    @page { size: A4; margin: 0; }
     * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
-    body {
-      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-      color: #1a1a1a;
+    html, body {
+      margin: 0;
+      padding: 0;
       background: #ffffff;
-      max-width: 820px;
-      margin: 0 auto;
-      padding: 20px 18px 40px;
+      color: #1a1a1a;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
       line-height: 1.58;
       font-size: 13px;
     }
+    .screen-wrap {
+      max-width: 840px;
+      margin: 0 auto;
+      padding: 18px 20px 44px;
+    }
+    .print-shell {
+      width: 100%;
+      border-collapse: collapse;
+    }
+    .print-shell > thead,
+    .print-shell > tfoot {
+      display: none;
+    }
+    .print-body {
+      padding: 0;
+      vertical-align: top;
+    }
     .print-toolbar {
       position: sticky;
-      top: 0;
+      top: 10px;
       z-index: 20;
       display: flex;
       justify-content: space-between;
@@ -710,6 +871,7 @@ function openPrintableNotesWindow(record: LessonRecordItem) {
       padding: 10px 16px;
       border-radius: 12px;
       margin-bottom: 18px;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.14);
     }
     .print-toolbar span { font-size: 12px; font-weight: 600; }
     .print-btn {
@@ -721,6 +883,7 @@ function openPrintableNotesWindow(record: LessonRecordItem) {
       font-size: 12px;
       font-weight: 800;
       cursor: pointer;
+      white-space: nowrap;
     }
     header {
       border-bottom: 2.5px solid #1a1a1a;
@@ -734,28 +897,35 @@ function openPrintableNotesWindow(record: LessonRecordItem) {
       text-transform: uppercase;
       color: #2563eb;
     }
-    h1 { margin: 4px 0 0; font-size: 22px; line-height: 1.25; }
+    h1 { margin: 4px 0 0; font-size: 21px; line-height: 1.25; }
     .meta { color: #57534e; font-size: 12px; margin-top: 5px; font-weight: 600; }
     h2 {
-      font-size: 12px;
+      font-size: 11.5px;
       text-transform: uppercase;
       letter-spacing: 0.06em;
       color: #1d4ed8;
       margin: 18px 0 8px;
       border-bottom: 1px solid #e7e5e4;
       padding-bottom: 4px;
+      break-after: avoid;
       page-break-after: avoid;
     }
-    h3 { margin: 0; font-size: 14.5px; display: flex; align-items: center; gap: 7px; }
+    h3 { margin: 0; font-size: 14px; display: flex; align-items: center; gap: 7px; }
     .section-block { margin-bottom: 14px; }
-    .diagram-section { page-break-inside: avoid; }
+    .diagram-section { break-inside: avoid; page-break-inside: avoid; }
     .card {
       border: 1px solid #e7e5e4;
       border-radius: 12px;
       padding: 13px 15px;
       margin-bottom: 12px;
       background: #ffffff;
+      break-inside: avoid;
       page-break-inside: avoid;
+    }
+    /* Allow tall formula-sheet steps to flow across pages cleanly without giant blank gaps */
+    .step-card {
+      break-inside: auto;
+      page-break-inside: auto;
     }
     .step-head {
       display: flex;
@@ -763,6 +933,8 @@ function openPrintableNotesWindow(record: LessonRecordItem) {
       align-items: center;
       gap: 8px;
       margin-bottom: 8px;
+      break-after: avoid;
+      page-break-after: avoid;
     }
     .step-num {
       display: inline-flex;
@@ -804,6 +976,13 @@ function openPrintableNotesWindow(record: LessonRecordItem) {
       margin: 8px 0;
       text-align: center;
       overflow-x: auto;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+    .math-box .katex-display {
+      margin: 0.25em 0 !important;
+      overflow-x: auto;
+      overflow-y: hidden;
     }
     .formula {
       background: #fef9c3;
@@ -812,6 +991,23 @@ function openPrintableNotesWindow(record: LessonRecordItem) {
       border-radius: 9px;
       font-weight: 700;
       margin: 7px 0;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+    .formula-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 7px;
+    }
+    .formula-item {
+      border: 1px solid #e7e5e4;
+      background: #faf9f6;
+      border-radius: 10px;
+      padding: 8px 12px;
+      font-size: 12.5px;
+      font-weight: 600;
+      break-inside: avoid;
+      page-break-inside: avoid;
     }
     ul { margin: 6px 0 4px 18px; padding: 0; }
     li { margin-bottom: 4px; }
@@ -823,6 +1019,8 @@ function openPrintableNotesWindow(record: LessonRecordItem) {
       border-radius: 6px;
       font-size: 12px;
       margin: 8px 0 0;
+      break-inside: avoid;
+      page-break-inside: avoid;
     }
     .diagram-box {
       border: 1.5px solid #d6d3d1;
@@ -831,6 +1029,7 @@ function openPrintableNotesWindow(record: LessonRecordItem) {
       padding: 12px;
       text-align: center;
       margin-bottom: 10px;
+      break-inside: avoid;
       page-break-inside: avoid;
     }
     .diagram-title {
@@ -870,6 +1069,8 @@ function openPrintableNotesWindow(record: LessonRecordItem) {
       background: #faf9f6;
       border-radius: 10px;
       padding: 8px 10px;
+      break-inside: avoid;
+      page-break-inside: avoid;
     }
     .given-eq { font-weight: 800; font-size: 12.5px; }
     .given-eq .accent { color: #1d4ed8; }
@@ -890,6 +1091,10 @@ function openPrintableNotesWindow(record: LessonRecordItem) {
       font-size: 12px;
       margin-top: 6px;
       background: #ffffff;
+    }
+    .data-table tr, .lpp-table-wrap tr {
+      break-inside: avoid;
+      page-break-inside: avoid;
     }
     .data-table th, .data-table td,
     .lpp-table-wrap th, .lpp-table-wrap td {
@@ -916,6 +1121,7 @@ function openPrintableNotesWindow(record: LessonRecordItem) {
       font-weight: 800;
       font-size: 14.5px;
       color: #064e3b;
+      break-inside: avoid;
       page-break-inside: avoid;
     }
     .verify-box {
@@ -929,107 +1135,189 @@ function openPrintableNotesWindow(record: LessonRecordItem) {
       color: #065f46;
     }
     .danger-card { background: #fff1f2; border-color: #fecdd3; color: #881337; }
-    .tip-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .tip-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
     .tip-card { background: #fffbeb; border-color: #fde68a; }
     .exam-tip-card { background: #ecfdf5; border-color: #a7f3d0; }
+    .ai-disclaimer {
+      margin: 22px 0 6px;
+      padding-top: 10px;
+      border-top: 1px dashed #d6d3d1;
+      font-size: 10.5px;
+      line-height: 1.5;
+      color: #78716c;
+      text-align: center;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+    .running-footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      border-top: 1px solid #e7e5e4;
+      padding-top: 5px;
+      font-size: 9.5px;
+      font-weight: 600;
+      color: #78716c;
+    }
     @media print {
-      body { padding: 0; max-width: 100%; }
+      .screen-wrap {
+        max-width: 100%;
+        padding: 0;
+      }
       .no-print { display: none !important; }
+      .print-shell > thead { display: table-header-group; }
+      .print-shell > tfoot { display: table-footer-group; }
+      .print-spacer-top { height: 12mm; }
+      .print-spacer-bottom {
+        height: 14mm;
+        vertical-align: bottom;
+        padding: 0 14mm 5mm;
+      }
+      .print-body { padding: 0 14mm; }
+      .math-box { overflow: visible; }
+      .math-box .katex { font-size: 0.96em; }
     }
   </style>
 </head>
 <body>
-  <div class="print-toolbar no-print">
-    <span>Crackly PDF Preview — Save as PDF me "Background graphics" ON rakhein</span>
-    <button class="print-btn" onclick="window.print()">Download / Print PDF</button>
-  </div>
+  <div class="screen-wrap">
+    <div class="print-toolbar no-print">
+      <span>Crackly Clean PDF — Save as PDF me "Background graphics" ON rakhein</span>
+      <button class="print-btn" onclick="window.print()">Download / Print PDF</button>
+    </div>
 
-  <header>
-    <div class="brand">Crackly Study Notes</div>
-    <h1>${formatRichHtml(plan.title)}</h1>
-    <div class="meta">Class ${plan.classLevel} • ${escapeHtml(plan.subject)} • ${plan.mode === "problem" ? "Step-by-Step Solver" : "Deep Concept Notes"} • ${escapeHtml(generatedDate)}</div>
-  </header>
+    <table class="print-shell">
+      <thead>
+        <tr><td class="print-spacer-top"></td></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="print-body">
+            <header>
+              <div class="brand">Crackly Study Notes</div>
+              <h1>${formatRichHtml(plan.title)}</h1>
+              <div class="meta">Class ${plan.classLevel} • ${escapeHtml(plan.subject)} • ${plan.mode === "problem" ? "Step-by-Step Solver" : "Deep Concept Notes"} • ${escapeHtml(generatedDate)}</div>
+            </header>
 
-  ${
-    plan.problemStatement
-      ? `<div class="card"><strong>Question:</strong> ${formatRichHtml(plan.problemStatement)}</div>`
-      : ""
-  }
-
-  ${
-    plan.conceptIntuition
-      ? `<div class="card"><strong>Big Picture:</strong> ${formatRichHtml(plan.conceptIntuition)}</div>`
-      : ""
-  }
-
-  ${givenHtml}
-  ${diagramSectionHtml}
-  ${liveVisualSectionHtml}
-
-  <div class="section-block">
-    <h2>Core Concept</h2>
-    <div class="card">${formatRichHtml(plan.examNotes.coreDefinition)}</div>
-  </div>
-
-  ${flowHtml}
-
-  <div class="section-block">
-    <h2>Detailed Step-by-Step Breakdown</h2>
-    ${stepsHtml}
-  </div>
-
-  ${
-    plan.finalAnswer
-      ? `<div class="section-block">
-          <h2>Verified Final Answer</h2>
-          <div class="answer">
-            <div>${formatRichHtml(plan.finalAnswer)}</div>
             ${
-              plan.verificationNote
-                ? `<div class="verify-box"><strong>Verification Check:</strong> ${formatRichHtml(plan.verificationNote)}</div>`
+              plan.problemStatement
+                ? `<div class="card"><strong>Question:</strong> ${formatRichHtml(plan.problemStatement)}</div>`
                 : ""
             }
-          </div>
-        </div>`
-      : ""
-  }
 
-  ${
-    plan.examNotes.examAnswer
-      ? `<div class="section-block">
-          <h2>Ready-to-Write Board Exam Answer</h2>
-          <div class="card">${formatRichHtml(plan.examNotes.examAnswer)}</div>
-        </div>`
-      : ""
-  }
+            ${
+              plan.conceptIntuition
+                ? `<div class="card"><strong>Big Picture:</strong> ${formatRichHtml(plan.conceptIntuition)}</div>`
+                : ""
+            }
 
-  ${formulasHtml}
-  ${comparisonHtml}
-  ${mistakesHtml}
+            ${givenHtml}
+            ${diagramSectionHtml}
+            ${liveVisualSectionHtml}
 
-  ${
-    plan.examNotes.memoryTrick || plan.examNotes.boardExamTip
-      ? `<div class="section-block tip-grid">
-          ${
-            plan.examNotes.memoryTrick
-              ? `<div class="card tip-card"><strong>Memory Trick:</strong><br />${formatRichHtml(plan.examNotes.memoryTrick)}</div>`
-              : ""
-          }
-          ${
-            plan.examNotes.boardExamTip
-              ? `<div class="card exam-tip-card"><strong>Full-Marks Exam Tip:</strong><br />${formatRichHtml(plan.examNotes.boardExamTip)}</div>`
-              : ""
-          }
-        </div>`
-      : ""
-  }
+            <div class="section-block">
+              <h2>Core Concept</h2>
+              <div class="card">${formatRichHtml(plan.examNotes.coreDefinition)}</div>
+            </div>
 
-  ${termsHtml}
+            ${flowHtml}
 
-  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
-  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+            <div class="section-block">
+              <h2>Detailed Step-by-Step Breakdown</h2>
+              ${stepsHtml}
+            </div>
+
+            ${
+              plan.finalAnswer
+                ? `<div class="section-block">
+                    <h2>Verified Final Answer</h2>
+                    <div class="answer">
+                      <div>${formatRichHtml(plan.finalAnswer)}</div>
+                      ${
+                        plan.verificationNote
+                          ? `<div class="verify-box"><strong>Verification Check:</strong> ${formatRichHtml(plan.verificationNote)}</div>`
+                          : ""
+                      }
+                    </div>
+                  </div>`
+                : ""
+            }
+
+            ${
+              plan.examNotes.examAnswer
+                ? `<div class="section-block">
+                    <h2>Ready-to-Write Board Exam Answer</h2>
+                    <div class="card">${formatRichHtml(plan.examNotes.examAnswer)}</div>
+                  </div>`
+                : ""
+            }
+
+            ${formulasHtml}
+            ${comparisonHtml}
+            ${mistakesHtml}
+
+            ${
+              plan.examNotes.memoryTrick || plan.examNotes.boardExamTip
+                ? `<div class="section-block tip-grid">
+                    ${
+                      plan.examNotes.memoryTrick
+                        ? `<div class="card tip-card"><strong>Memory Trick:</strong><br />${formatRichHtml(plan.examNotes.memoryTrick)}</div>`
+                        : ""
+                    }
+                    ${
+                      plan.examNotes.boardExamTip
+                        ? `<div class="card exam-tip-card"><strong>Full-Marks Exam Tip:</strong><br />${formatRichHtml(plan.examNotes.boardExamTip)}</div>`
+                        : ""
+                    }
+                  </div>`
+                : ""
+            }
+
+            ${termsHtml}
+
+            <p class="ai-disclaimer">${escapeHtml(disclaimerText)}</p>
+          </td>
+        </tr>
+      </tbody>
+      <tfoot>
+        <tr>
+          <td class="print-spacer-bottom">
+            <div class="running-footer">
+              <span>Crackly • Class ${plan.classLevel} ${escapeHtml(plan.subject)} • ${escapeHtml(shortFooterNote)}</span>
+              <span>${escapeHtml(plan.title)}</span>
+            </div>
+          </td>
+        </tr>
+      </tfoot>
+    </table>
+  </div>
+
   <script>
     (function () {
+      function loadScript(src, fallbackSrc) {
+        return new Promise(function (resolve) {
+          var s = document.createElement("script");
+          s.src = src;
+          s.onload = function () { resolve(true); };
+          s.onerror = function () {
+            if (!fallbackSrc) { resolve(false); return; }
+            var f = document.createElement("script");
+            f.src = fallbackSrc;
+            f.onload = function () { resolve(true); };
+            f.onerror = function () { resolve(false); };
+            document.head.appendChild(f);
+          };
+          document.head.appendChild(s);
+        });
+      }
+
       function waitForImages() {
         var imgs = Array.from(document.querySelectorAll("img"));
         return Promise.all(
@@ -1045,32 +1333,52 @@ function openPrintableNotesWindow(record: LessonRecordItem) {
         );
       }
 
-      function renderMathAndPrint() {
-        try {
-          if (typeof window.renderMathInElement === "function") {
-            window.renderMathInElement(document.body, {
-              delimiters: [
-                { left: "$$", right: "$$", display: true },
-                { left: "$", right: "$", display: false }
-              ],
-              throwOnError: false
-            });
-          }
-        } catch (e) {}
+      function initPdf() {
+        loadScript(
+          "https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js",
+          "https://unpkg.com/katex@0.16.11/dist/katex.min.js"
+        )
+          .then(function () {
+            return loadScript(
+              "https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js",
+              "https://unpkg.com/katex@0.16.11/dist/contrib/auto-render.min.js"
+            );
+          })
+          .then(function () {
+            try {
+              if (typeof window.renderMathInElement === "function") {
+                window.renderMathInElement(document.body, {
+                  delimiters: [
+                    { left: "$$", right: "$$", display: true },
+                    { left: "$", right: "$", display: false },
+                    { left: "\\\\[", right: "\\\\]", display: true },
+                    { left: "\\\\(", right: "\\\\)", display: false }
+                  ],
+                  throwOnError: false,
+                  strict: "ignore"
+                });
+              }
+            } catch (e) {}
 
-        var fontWait = document.fonts && document.fonts.ready
-          ? document.fonts.ready
-          : Promise.resolve();
+            var fontWait = document.fonts && document.fonts.ready
+              ? document.fonts.ready
+              : Promise.resolve();
 
-        Promise.all([waitForImages(), fontWait]).then(function () {
-          setTimeout(function () {
-            window.focus();
-            window.print();
-          }, 250);
-        });
+            return Promise.all([waitForImages(), fontWait]);
+          })
+          .then(function () {
+            setTimeout(function () {
+              window.focus();
+              window.print();
+            }, 300);
+          });
       }
 
-      window.addEventListener("load", renderMathAndPrint);
+      if (document.readyState === "complete") {
+        initPdf();
+      } else {
+        window.addEventListener("load", initPdf, { once: true });
+      }
     })();
   </script>
 </body>
@@ -1171,7 +1479,9 @@ export function NotesDrawer({
 
                     <button
                       type="button"
-                      onClick={() => openPrintableNotesWindow(activeRecord)}
+                      onClick={() =>
+                        openPrintableNotesWindow(activeRecord, ui.webDisclaimer)
+                      }
                       className="inline-flex h-8 items-center gap-1 rounded-full bg-ink px-3 text-[11px] font-bold text-paper hover:bg-ink/90"
                     >
                       <Printer className="h-3.5 w-3.5" />
@@ -1375,6 +1685,9 @@ export function NotesDrawer({
                             step.noteBullets.length > 0
                               ? step.noteBullets
                               : step.boardLines;
+                          const cleanLatex = step.mathLatex
+                            ? stripOuterMathDelimiters(step.mathLatex)
+                            : null;
 
                           return (
                             <div
@@ -1395,10 +1708,18 @@ export function NotesDrawer({
                                 />
                               </div>
 
+                              {cleanLatex && (
+                                <div className="mt-2.5 overflow-x-auto rounded-xl border border-paper-line/80 bg-[#FAF9F6] px-3 py-2.5">
+                                  <MathBlock latex={cleanLatex} />
+                                </div>
+                              )}
+
                               {step.highlightFormula && (
                                 <div className="mt-2.5 rounded-xl bg-highlight/45 px-3 py-2 text-xs font-bold text-ink">
                                   <RecallText
-                                    text={step.highlightFormula}
+                                    text={normalizeFormulaText(
+                                      step.highlightFormula
+                                    )}
                                     recallMode={effectiveRecall}
                                     idPrefix={`step-f-${step.stepNumber}`}
                                     revealedMap={revealedMap}
@@ -1517,10 +1838,10 @@ export function NotesDrawer({
                             {plan.examNotes.keyFormulas.map((f, fi) => (
                               <div
                                 key={fi}
-                                className="rounded-xl bg-[#FAF9F6] px-3 py-2 text-xs font-bold text-ink"
+                                className="overflow-x-auto rounded-xl bg-[#FAF9F6] px-3 py-2 text-xs font-bold text-ink"
                               >
                                 <RecallText
-                                  text={f}
+                                  text={normalizeFormulaText(f)}
                                   recallMode={effectiveRecall}
                                   idPrefix={`formula-${fi}`}
                                   revealedMap={revealedMap}
@@ -1667,6 +1988,12 @@ export function NotesDrawer({
                     </div>
                   )}
                 </div>
+
+                {/* Subtle AI Disclaimer Footer */}
+                <p className="mt-3 shrink-0 border-t border-paper-line/70 pt-2.5 text-center text-[10.5px] leading-relaxed text-ink-muted">
+                  {ui.webDisclaimer ||
+                    getDetailedDisclaimer(activeRecord.language)}
+                </p>
               </>
             )}
           </motion.aside>

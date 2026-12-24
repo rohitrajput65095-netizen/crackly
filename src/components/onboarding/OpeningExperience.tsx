@@ -2,23 +2,30 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import type { User } from "@supabase/supabase-js";
 import { AnimatePresence, motion } from "framer-motion";
+import InstallAppButton from "../InstallAppButton";
 import {
   ArrowLeft,
   ArrowRight,
-  BookOpen,
+  CalendarClock,
   Camera,
   Check,
-  ChevronRight,
-  GraduationCap,
+  Menu,
   Mic,
-  Sparkles,
   Square,
-  Volume2,
+  X,
 } from "lucide-react";
+import { AuthButton } from "@/components/auth/AuthButton";
 import { TeacherAvatar } from "@/components/avatar/TeacherAvatar";
 import { CracklyLogo } from "@/components/branding/CracklyLogo";
-import { MagicDemoModal } from "@/components/onboarding/MagicDemoModal";
+import { TimetableModal } from "@/components/classroom/TimetableModal";
+import {
+  LandingSections,
+  type BillingCycle,
+  type PlanId,
+} from "@/components/landing/LandingSections";
+import { LiveBoardPreview } from "@/components/landing/LiveBoardPreview";
 import {
   PhotoScanModal,
   type ScanConfirmPayload,
@@ -26,6 +33,7 @@ import {
 import { CLASS_BANDS } from "@/data/curriculum";
 import { TEACHERS } from "@/data/teachers";
 import { parseVoiceStartCommand, useVoiceInput } from "@/hooks/useVoiceInput";
+import { getTodayTimetableProgress } from "@/lib/timetableDb";
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/store/useAppStore";
 import type {
@@ -33,26 +41,25 @@ import type {
   LanguageMode,
   StreamOption,
   TeacherId,
-  TeacherProfile,
 } from "@/types/curriculum";
 
 interface LocalizedCopy {
-  navTag: string;
-  skip: string;
+  navFeatures: string;
+  navSubjects: string;
+  navPricing: string;
+  navFaq: string;
+  timetableBtn: string;
+  heroBadge: string;
   heroLine1: string;
   heroHighlight: string;
-  listen: string;
-  stop: string;
-  pickTitle: string;
+  heroSub: string;
+  ctaStart: string;
+  ctaScan: string;
   micLabel: string;
   listeningLabel: string;
   voiceNoMatch: string;
-  bandMeta: Record<ClassBandId, { chip: string; previewTags: string[] }>;
-  demoTitle: string;
-  demoTopicsLabel: string;
-  demoFigureLabel: string;
-  scanTitle: string;
-  scanAction: string;
+  trustLine: string;
+  bandChip: Record<ClassBandId, string>;
   back: string;
   stepClass: string;
   stepStream: string;
@@ -67,40 +74,34 @@ interface LocalizedCopy {
   summaryTeacher: string;
   notPicked: string;
   startBtn: string;
-  voiceUnsupported: string;
+  scanShort: string;
+  freeActiveToast: string;
+  paidPlanToast: (planName: string, priceLabel: string) => string;
 }
 
 const COPY_BY_LANG: Record<LanguageMode, LocalizedCopy> = {
   hinglish: {
-    navTag: "Classes 1–12",
-    skip: "Skip",
+    navFeatures: "Features",
+    navSubjects: "Subjects",
+    navPricing: "Pricing",
+    navFaq: "FAQ",
+    timetableBtn: "Timetable",
+    heroBadge: "Class 1–12 • CBSE, ICSE & State Boards",
     heroLine1: "Har concept crack karo,",
     heroHighlight: "seedha textbook style me.",
-    listen: "Suno",
-    stop: "Roko",
-    pickTitle: "Aaj kahan se shuru karein?",
-    micLabel: "Bolkar class ya topic batao",
+    heroSub:
+      "Aarav Sir aur Ananya Ma'am har topic ko live diagram, clear voice aur topper-style notes ke saath step-by-step samjhate hain.",
+    ctaStart: "Start Free Lesson",
+    ctaScan: "Scan Book Photo",
+    micLabel: "Bolkar topic batao",
     listeningLabel: "Sun raha hoon...",
     voiceNoMatch: "Class ya topic clear nahi mila — dobara bolo.",
-    bandMeta: {
-      "class-1-5": {
-        chip: "Primary",
-        previewTags: ["Maths", "EVS", "English", "Hindi"],
-      },
-      "class-6-10": {
-        chip: "Middle & High",
-        previewTags: ["Science", "Maths", "SST", "+4"],
-      },
-      "class-11-12": {
-        chip: "Senior Secondary",
-        previewTags: ["Science", "Commerce", "Arts", "Electives"],
-      },
+    trustLine: "Free starter • Koi credit card nahi • Hinglish, English & हिंदी",
+    bandChip: {
+      "class-1-5": "Primary",
+      "class-6-10": "Middle & High",
+      "class-11-12": "Senior Secondary",
     },
-    demoTitle: "30-Sec Live Demo",
-    demoTopicsLabel: "Class 1–12 • All Subjects",
-    demoFigureLabel: "Fig 1.1",
-    scanTitle: "Book ya copy ki photo se solve karo",
-    scanAction: "Scan Photo",
     back: "Back",
     stepClass: "1. Apni Class Chuno",
     stepStream: "2. Stream Chuno",
@@ -116,38 +117,34 @@ const COPY_BY_LANG: Record<LanguageMode, LocalizedCopy> = {
     summaryTeacher: "Teacher",
     notPicked: "Select nahi",
     startBtn: "Classroom Shuru Karo",
-    voiceUnsupported: "Is browser me voice playback supported nahi hai.",
+    scanShort: "Scan",
+    freeActiveToast:
+      "Free plan ready hai! Neeche apni class ya koi bhi doubt chuno.",
+    paidPlanToast: (planName, priceLabel) =>
+      `${planName} (${priceLabel}) selected — UPI checkout jald live hoga. Abhi beta me free padho!`,
   },
   english: {
-    navTag: "Classes 1–12",
-    skip: "Skip",
+    navFeatures: "Features",
+    navSubjects: "Subjects",
+    navPricing: "Pricing",
+    navFaq: "FAQ",
+    timetableBtn: "Timetable",
+    heroBadge: "Class 1–12 • CBSE, ICSE & State Boards",
     heroLine1: "Every concept explained,",
     heroHighlight: "like a teacher beside you.",
-    listen: "Listen",
-    stop: "Stop",
-    pickTitle: "Where should we start?",
-    micLabel: "Speak a class or topic",
+    heroSub:
+      "Aarav Sir and Ananya Ma'am draw live textbook diagrams, explain step-by-step in clear voice, and turn every chapter into crisp revision notes.",
+    ctaStart: "Start Free Lesson",
+    ctaScan: "Scan Book Photo",
+    micLabel: "Speak a topic or question",
     listeningLabel: "Listening...",
     voiceNoMatch: "Didn't catch a class or topic — try again.",
-    bandMeta: {
-      "class-1-5": {
-        chip: "Primary",
-        previewTags: ["Maths", "EVS", "English", "Hindi"],
-      },
-      "class-6-10": {
-        chip: "Middle & High",
-        previewTags: ["Science", "Maths", "SST", "+4"],
-      },
-      "class-11-12": {
-        chip: "Senior Secondary",
-        previewTags: ["Science", "Commerce", "Arts", "Electives"],
-      },
+    trustLine: "Free starter • No credit card • Hinglish, English & Hindi",
+    bandChip: {
+      "class-1-5": "Primary",
+      "class-6-10": "Middle & High",
+      "class-11-12": "Senior Secondary",
     },
-    demoTitle: "30-Sec Live Demo",
-    demoTopicsLabel: "Class 1–12 • All Subjects",
-    demoFigureLabel: "Fig 1.1",
-    scanTitle: "Solve directly from a book or notebook photo",
-    scanAction: "Scan Photo",
     back: "Back",
     stepClass: "1. Select Your Class",
     stepStream: "2. Choose Your Stream",
@@ -163,38 +160,33 @@ const COPY_BY_LANG: Record<LanguageMode, LocalizedCopy> = {
     summaryTeacher: "Teacher",
     notPicked: "Not selected",
     startBtn: "Enter Classroom",
-    voiceUnsupported: "Voice playback is not supported in this browser.",
+    scanShort: "Scan",
+    freeActiveToast: "Free plan is ready! Pick a class or question below.",
+    paidPlanToast: (planName, priceLabel) =>
+      `${planName} (${priceLabel}) selected — UPI checkout launches soon. Enjoy free beta access now!`,
   },
   hindi: {
-    navTag: "कक्षा 1–12",
-    skip: "आगे बढ़ें",
+    navFeatures: "फीचर्स",
+    navSubjects: "विषय",
+    navPricing: "प्राइसिंग",
+    navFaq: "सवाल-जवाब",
+    timetableBtn: "टाइमटेबल",
+    heroBadge: "कक्षा 1–12 • CBSE, ICSE और राज्य बोर्ड",
     heroLine1: "हर कॉन्सेप्ट समझें,",
     heroHighlight: "बिल्कुल असली टीचर की तरह।",
-    listen: "सुनें",
-    stop: "रोकें",
-    pickTitle: "आज कहाँ से शुरू करें?",
-    micLabel: "बोलकर कक्षा या टॉपिक बताएं",
+    heroSub:
+      "आरव सर और अनन्या मैम लाइव डायग्राम, साफ आवाज़ और टॉपर-स्टाइल नोट्स के साथ हर अध्याय को आसान बनाते हैं।",
+    ctaStart: "फ्री लेसन शुरू करें",
+    ctaScan: "फोटो स्कैन करें",
+    micLabel: "बोलकर सवाल पूछें",
     listeningLabel: "सुन रहा हूँ...",
     voiceNoMatch: "कक्षा या टॉपिक समझ नहीं आया — फिर बोलें।",
-    bandMeta: {
-      "class-1-5": {
-        chip: "प्राइमरी",
-        previewTags: ["गणित", "EVS", "English", "हिंदी"],
-      },
-      "class-6-10": {
-        chip: "मिडिल व हाई स्कूल",
-        previewTags: ["विज्ञान", "गणित", "SST", "+4"],
-      },
-      "class-11-12": {
-        chip: "सीनियर सेकेंडरी",
-        previewTags: ["साइंस", "कॉमर्स", "आर्ट्स", "अन्य"],
-      },
+    trustLine: "फ्री शुरुआत • बिना कार्ड के • हिंदी, Hinglish और English",
+    bandChip: {
+      "class-1-5": "प्राइमरी",
+      "class-6-10": "मिडिल व हाई स्कूल",
+      "class-11-12": "सीनियर सेकेंडरी",
     },
-    demoTitle: "30 सेकंड लाइव डेमो",
-    demoTopicsLabel: "कक्षा 1–12 • सभी विषय",
-    demoFigureLabel: "चित्र 1.1",
-    scanTitle: "किताब या कॉपी की फोटो से सीधे हल करें",
-    scanAction: "फोटो स्कैन",
     back: "पीछे",
     stepClass: "1. अपनी कक्षा चुनें",
     stepStream: "2. स्ट्रीम चुनें",
@@ -210,28 +202,12 @@ const COPY_BY_LANG: Record<LanguageMode, LocalizedCopy> = {
     summaryTeacher: "टीचर",
     notPicked: "चुनना बाकी",
     startBtn: "क्लासरूम शुरू करें",
-    voiceUnsupported: "इस ब्राउज़र में वॉइस प्लेबैक उपलब्ध नहीं है।",
+    scanShort: "स्कैन",
+    freeActiveToast: "फ्री प्लान तैयार है! नीचे अपनी कक्षा या सवाल चुनें।",
+    paidPlanToast: (planName, priceLabel) =>
+      `${planName} (${priceLabel}) चुना गया — UPI भुगतान जल्द शुरू होगा। अभी बीटा में फ्री पढ़ें!`,
   },
 };
-
-function getTeacherGreeting(
-  teacher: TeacherProfile,
-  language: LanguageMode
-): string {
-  if (language === "english") {
-    return teacher.id === "aarav"
-      ? "Hello! I am Aarav Sir. Pick your class or scan a question to get started."
-      : "Hi! I am Ananya Ma'am. Pick your class and let us simplify your next chapter.";
-  }
-  if (language === "hindi") {
-    return teacher.id === "aarav"
-      ? "नमस्ते! मैं आरव सर हूँ। अपनी कक्षा चुनें या सवाल स्कैन करके शुरू करें।"
-      : "नमस्ते! मैं अनन्या मैम हूँ। अपनी कक्षा चुनें और आज का टॉपिक आसान बनाएं।";
-  }
-  return teacher.id === "aarav"
-    ? "Namaste! Main hoon Aarav Sir. Class chuno ya question scan karke shuru karo."
-    : "Namaste! Main hoon Ananya Ma'am. Chalo aaj ka topic bilkul simple banate hain.";
-}
 
 function getTeacherLabel(id: TeacherId, language: LanguageMode): string {
   if (language === "hindi") {
@@ -258,12 +234,17 @@ const LANGUAGE_OPTIONS: { id: LanguageMode; label: string }[] = [
 
 export function OpeningExperience() {
   const router = useRouter();
-  const [showSplash, setShowSplash] = useState(true);
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [showDetails, setShowDetails] = useState(false);
-  const [demoOpen, setDemoOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [showStickyMobileBar, setShowStickyMobileBar] = useState(false);
   const [scanOpen, setScanOpen] = useState(false);
+  const [timetableOpen, setTimetableOpen] = useState(false);
+  const [timetableProgress, setTimetableProgress] = useState({
+    total: 0,
+    done: 0,
+  });
   const [infoToast, setInfoToast] = useState<string | null>(null);
-  const [isSpeaking, setIsSpeaking] = useState(false);
   const [liveVoiceText, setLiveVoiceText] = useState("");
 
   const {
@@ -285,19 +266,92 @@ export function OpeningExperience() {
     resetSelection,
   } = useAppStore();
 
+  const effectiveClass = selectedClass ?? 10;
   const copy = COPY_BY_LANG[language];
   const teacher = TEACHERS.find((t) => t.id === teacherId) ?? TEACHERS[0];
   const activeBand = CLASS_BANDS.find((b) => b.id === classBand) ?? null;
   const activeStream: StreamOption | null =
     activeBand?.streams?.find((s) => s.id === selectedStream) ?? null;
-  const greetingText = getTeacherGreeting(teacher, language);
 
-  const stopGreetingSpeech = useCallback(() => {
+  useEffect(() => {
+    setTimetableProgress(getTodayTimetableProgress(effectiveClass));
+  }, [effectiveClass]);
+
+  useEffect(() => {
+    const onScroll = () => {
+      setShowStickyMobileBar(window.scrollY > 460);
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
+  const stopAnySpeech = useCallback(() => {
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
     }
-    setIsSpeaking(false);
   }, []);
+
+  const scrollToSubjects = useCallback(() => {
+    setMobileMenuOpen(false);
+    setShowDetails(false);
+    window.requestAnimationFrame(() => {
+      const el = document.getElementById("subjects");
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    });
+  }, []);
+
+  const launchTopicInClassroom = useCallback(
+    (topic: string, overrideClass?: number, overrideSubject?: string) => {
+      const clean = topic.trim();
+      if (!clean) return;
+      stopAnySpeech();
+      ensureGuestId();
+
+      const targetClass = overrideClass ?? selectedClass ?? 10;
+      const bandId: ClassBandId =
+        targetClass <= 5
+          ? "class-1-5"
+          : targetClass <= 10
+            ? "class-6-10"
+            : "class-11-12";
+
+      setClassBand(bandId);
+      setSelectedClass(targetClass);
+      if (bandId === "class-11-12") {
+        setSelectedStream(
+          overrideSubject
+            ? inferStreamFromSubject(overrideSubject)
+            : selectedStream ?? "science"
+        );
+      }
+      if (overrideSubject) {
+        setSelectedSubject(overrideSubject);
+      } else if (!selectedSubject) {
+        setSelectedSubject("General");
+      }
+
+      if (typeof window !== "undefined") {
+        window.sessionStorage.setItem("crackly:pending_scan_topic", clean);
+      }
+
+      const sessionId = `s_${Date.now().toString(36)}`;
+      router.push(`/classroom/${sessionId}`);
+    },
+    [
+      ensureGuestId,
+      router,
+      selectedClass,
+      selectedStream,
+      selectedSubject,
+      setClassBand,
+      setSelectedClass,
+      setSelectedStream,
+      setSelectedSubject,
+      stopAnySpeech,
+    ]
+  );
 
   const handleVoiceCommandFinal = useCallback(
     (transcript: string) => {
@@ -305,43 +359,11 @@ export function OpeningExperience() {
       const parsed = parseVoiceStartCommand(transcript);
 
       if (parsed.topicPrompt) {
-        stopGreetingSpeech();
-        ensureGuestId();
-
-        const targetClass = parsed.classLevel ?? selectedClass ?? 10;
-        const bandId: ClassBandId =
-          parsed.classBand ??
-          (targetClass <= 5
-            ? "class-1-5"
-            : targetClass <= 10
-              ? "class-6-10"
-              : "class-11-12");
-
-        setClassBand(bandId);
-        setSelectedClass(targetClass);
-        if (bandId === "class-11-12") {
-          setSelectedStream(
-            parsed.stream ??
-              (parsed.subject
-                ? inferStreamFromSubject(parsed.subject)
-                : "science")
-          );
-        }
-        if (parsed.subject) {
-          setSelectedSubject(parsed.subject);
-        } else if (!selectedSubject) {
-          setSelectedSubject("General");
-        }
-
-        if (typeof window !== "undefined") {
-          window.sessionStorage.setItem(
-            "crackly:pending_scan_topic",
-            parsed.topicPrompt
-          );
-        }
-
-        const sessionId = `s_${Date.now().toString(36)}`;
-        router.push(`/classroom/${sessionId}`);
+        launchTopicInClassroom(
+          parsed.topicPrompt,
+          parsed.classLevel ?? undefined,
+          parsed.subject ?? undefined
+        );
         return;
       }
 
@@ -364,6 +386,12 @@ export function OpeningExperience() {
           setSelectedSubject(parsed.subject);
         }
         setShowDetails(true);
+        window.scrollTo({ top: 0, behavior: "smooth" });
+        return;
+      }
+
+      if (transcript.trim().length > 3) {
+        launchTopicInClassroom(transcript.trim());
         return;
       }
 
@@ -372,15 +400,11 @@ export function OpeningExperience() {
     [
       classBand,
       copy.voiceNoMatch,
-      ensureGuestId,
-      router,
-      selectedClass,
-      selectedSubject,
+      launchTopicInClassroom,
       setClassBand,
       setSelectedClass,
       setSelectedStream,
       setSelectedSubject,
-      stopGreetingSpeech,
     ]
   );
 
@@ -395,72 +419,37 @@ export function OpeningExperience() {
   });
 
   useEffect(() => {
-    const timer = window.setTimeout(() => setShowSplash(false), 1200);
-    return () => window.clearTimeout(timer);
-  }, []);
-
-  useEffect(() => {
     if (!infoToast) return;
-    const timer = window.setTimeout(() => setInfoToast(null), 3000);
+    const timer = window.setTimeout(() => setInfoToast(null), 3500);
     return () => window.clearTimeout(timer);
   }, [infoToast]);
 
-  useEffect(() => {
-    return () => {
-      if (typeof window !== "undefined" && "speechSynthesis" in window) {
-        window.speechSynthesis.cancel();
-      }
-    };
-  }, []);
-
-  const handleToggleGreetingSpeech = () => {
-    voice.stop();
-    if (isSpeaking) {
-      stopGreetingSpeech();
-      return;
-    }
-    if (typeof window === "undefined" || !("speechSynthesis" in window)) {
-      setInfoToast(copy.voiceUnsupported);
-      return;
-    }
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(greetingText);
-    utterance.lang = language === "hindi" ? "hi-IN" : "en-IN";
-    utterance.rate = teacher.id === "aarav" ? 0.96 : 1.03;
-    utterance.onstart = () => setIsSpeaking(true);
-    utterance.onend = () => setIsSpeaking(false);
-    utterance.onerror = () => setIsSpeaking(false);
-    setIsSpeaking(true);
-    window.speechSynthesis.speak(utterance);
-  };
-
-  const handleSwitchTeacher = (id: TeacherId) => {
-    stopGreetingSpeech();
-    setTeacherId(id);
-  };
-
   const handleSwitchLanguage = (lang: LanguageMode) => {
-    stopGreetingSpeech();
+    stopAnySpeech();
     voice.stop();
     setLanguage(lang);
   };
 
   const handlePickBand = (bandId: ClassBandId) => {
-    stopGreetingSpeech();
+    stopAnySpeech();
     voice.stop();
+    setMobileMenuOpen(false);
     setClassBand(bandId);
     setShowDetails(true);
+    window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   const handleBackToHome = () => {
-    stopGreetingSpeech();
+    stopAnySpeech();
     voice.stop();
+    setMobileMenuOpen(false);
     setShowDetails(false);
     resetSelection();
+    window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   const handleStartClassroom = () => {
-    stopGreetingSpeech();
+    stopAnySpeech();
     voice.stop();
     ensureGuestId();
     const sessionId = `s_${Date.now().toString(36)}`;
@@ -468,35 +457,40 @@ export function OpeningExperience() {
   };
 
   const handleScannedQuestion = (payload: ScanConfirmPayload) => {
-    stopGreetingSpeech();
     voice.stop();
-    ensureGuestId();
+    launchTopicInClassroom(
+      payload.text,
+      payload.detectedClass ?? undefined,
+      payload.detectedSubject && payload.detectedSubject !== "General"
+        ? payload.detectedSubject
+        : undefined
+    );
+  };
 
-    const targetClass = payload.detectedClass ?? selectedClass ?? 10;
-    const bandId: ClassBandId =
-      targetClass <= 5
-        ? "class-1-5"
-        : targetClass <= 10
-          ? "class-6-10"
-          : "class-11-12";
-
-    setClassBand(bandId);
-    setSelectedClass(targetClass);
-    if (bandId === "class-11-12") {
-      setSelectedStream(inferStreamFromSubject(payload.detectedSubject));
-    }
-    if (payload.detectedSubject && payload.detectedSubject !== "General") {
-      setSelectedSubject(payload.detectedSubject);
-    } else if (!selectedSubject) {
-      setSelectedSubject("General");
+  const handleSelectPlan = (planId: PlanId, billing: BillingCycle) => {
+    if (planId === "free") {
+      setInfoToast(copy.freeActiveToast);
+      scrollToSubjects();
+      return;
     }
 
-    if (typeof window !== "undefined") {
-      window.sessionStorage.setItem("crackly:pending_scan_topic", payload.text);
+    const planLabel = planId === "pro" ? "Pro" : "Max";
+    const monthlyRate =
+      planId === "pro"
+        ? billing === "yearly"
+          ? 159
+          : 199
+        : billing === "yearly"
+          ? 319
+          : 399;
+    const priceLabel = `₹${monthlyRate}/mo`;
+
+    if (!currentUser) {
+      router.push(`/signup?plan=${planId}&billing=${billing}`);
+      return;
     }
 
-    const sessionId = `s_${Date.now().toString(36)}`;
-    router.push(`/classroom/${sessionId}`);
+    setInfoToast(copy.paidPlanToast(planLabel, priceLabel));
   };
 
   const canStart =
@@ -509,53 +503,146 @@ export function OpeningExperience() {
       ? activeStream?.subjects ?? []
       : activeBand?.defaultSubjects ?? [];
 
+  const navLinks = [
+    { href: "#features", label: copy.navFeatures },
+    { href: "#subjects", label: copy.navSubjects },
+    { href: "#pricing", label: copy.navPricing },
+    { href: "#faq", label: copy.navFaq },
+  ];
+
   return (
-    <div className="bg-paper-grid flex min-h-dvh w-full flex-col">
-      <AnimatePresence mode="wait">
-        {showSplash ? (
-          <motion.main
-            key="splash"
-            className="relative flex min-h-dvh w-full flex-col items-center justify-center px-6"
-            initial={{ opacity: 1 }}
-            exit={{ opacity: 0, scale: 0.98 }}
-            transition={{ duration: 0.25 }}
+    <div className="flex min-h-dvh w-full flex-col text-ink">
+      {/* ================================================================
+          FLOATING CENTERED FROSTED PILL NAVBAR
+      ================================================================ */}
+      <header className="sticky top-3 z-40 mx-auto w-full max-w-[1080px] px-3 sm:top-4 sm:px-6">
+        <div className="shadow-soft flex h-13 items-center justify-between gap-2 rounded-full border border-paper-line/90 bg-paper-surface/88 px-3.5 backdrop-blur-md sm:h-14 sm:px-5">
+          {/* Left: Logo */}
+          <button
+            type="button"
+            onClick={handleBackToHome}
+            className="shrink-0 whitespace-nowrap text-left focus:outline-none"
+            aria-label="Crackly home"
           >
+            <CracklyLogo size="sm" animate={false} />
+          </button>
+
+          {/* Center: Clean Anchor Links */}
+          {!showDetails && (
+            <nav
+              aria-label="Primary navigation"
+              className="hidden items-center gap-6 lg:flex"
+            >
+              {navLinks.map((item) => (
+                <a
+                  key={item.href}
+                  href={item.href}
+                  className="text-xs font-medium text-ink-muted transition hover:text-ink"
+                >
+                  {item.label}
+                </a>
+              ))}
+            </nav>
+          )}
+
+          {/* Right: Desktop Controls */}
+          <div className="hidden items-center gap-2 md:flex">
             <button
               type="button"
-              onClick={() => setShowSplash(false)}
-              className="absolute right-6 top-6 rounded-full border border-paper-line bg-paper-surface px-4 py-1.5 text-xs font-semibold text-ink-muted transition hover:border-ink/40 hover:text-ink"
+              onClick={() => {
+                stopAnySpeech();
+                voice.stop();
+                setTimetableOpen(true);
+              }}
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-paper-line bg-paper px-3 text-xs font-medium text-ink transition hover:border-ink/25"
             >
-              {copy.skip}
+              <CalendarClock className="h-3.5 w-3.5 text-accent" />
+              <span>{copy.timetableBtn}</span>
+              {timetableProgress.total > 0 && (
+                <span className="rounded-full bg-[#FEF08A] px-1.5 py-0.5 text-[10px] font-bold text-ink">
+                  {timetableProgress.done}/{timetableProgress.total}
+                </span>
+              )}
             </button>
-            <CracklyLogo size="lg" animate showTagline />
-          </motion.main>
-        ) : (
-          <motion.div
-            key="welcome-shell"
-            className="flex min-h-dvh w-full flex-col"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.25 }}
-          >
-            {/* Top Navigation Bar */}
-            <header className="sticky top-0 z-30 w-full border-b border-paper-line bg-paper/92 backdrop-blur-md">
-              <div className="flex h-16 w-full items-center justify-between gap-4 px-4 sm:px-8 lg:px-12 xl:px-16 2xl:px-20">
-                <div className="flex items-center gap-3.5">
-                  <button
-                    type="button"
-                    onClick={handleBackToHome}
-                    className="whitespace-nowrap text-left focus:outline-none"
-                    aria-label="Crackly home"
-                  >
-                    <CracklyLogo size="sm" animate={false} />
-                  </button>
-                  <span className="hidden h-5 w-px bg-paper-line sm:inline-block" />
-                  <span className="hidden whitespace-nowrap text-xs font-semibold text-ink-muted sm:inline-block">
-                    {copy.navTag}
-                  </span>
-                </div>
 
-                <div className="flex shrink-0 items-center rounded-full border border-ink/15 bg-paper-surface p-1 shadow-[2px_2px_0px_#E5E2D9]">
+            <InstallAppButton />
+
+            <div className="flex shrink-0 items-center rounded-full bg-[#F1EBE0] p-0.5">
+              {LANGUAGE_OPTIONS.map((lang) => {
+                const active = language === lang.id;
+                return (
+                  <button
+                    key={lang.id}
+                    type="button"
+                    onClick={() => handleSwitchLanguage(lang.id)}
+                    className={cn(
+                      "shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-medium transition",
+                      active
+                        ? "bg-paper-surface text-ink shadow-2xs"
+                        : "text-ink-muted hover:text-ink"
+                    )}
+                  >
+                    {lang.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <AuthButton
+              redirectTo="/"
+              onAuthChange={(u) => setCurrentUser(u)}
+            />
+          </div>
+
+          {/* Right: Mobile Compact Controls */}
+          <div className="flex items-center gap-2 md:hidden">
+            <AuthButton
+              redirectTo="/"
+              onAuthChange={(u) => setCurrentUser(u)}
+            />
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((prev) => !prev)}
+              aria-label={mobileMenuOpen ? "Close menu" : "Open menu"}
+              aria-expanded={mobileMenuOpen}
+              className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-paper-line bg-paper text-ink transition hover:border-ink/30"
+            >
+              {mobileMenuOpen ? (
+                <X className="h-4 w-4" />
+              ) : (
+                <Menu className="h-4 w-4" />
+              )}
+            </button>
+          </div>
+        </div>
+
+        {/* Mobile Floating Dropdown Card */}
+        <AnimatePresence>
+          {mobileMenuOpen && (
+            <motion.div
+              initial={{ opacity: 0, y: -8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.18 }}
+              className="shadow-notebook mt-2 overflow-hidden rounded-3xl border border-paper-line bg-paper-surface p-4 md:hidden"
+            >
+              <div className="space-y-3.5">
+                {!showDetails && (
+                  <nav className="grid grid-cols-2 gap-2">
+                    {navLinks.map((item) => (
+                      <a
+                        key={item.href}
+                        href={item.href}
+                        onClick={() => setMobileMenuOpen(false)}
+                        className="rounded-xl border border-paper-line bg-paper px-3.5 py-2.5 text-xs font-semibold text-ink"
+                      >
+                        {item.label}
+                      </a>
+                    ))}
+                  </nav>
+                )}
+
+                <div className="flex items-center justify-between gap-1 rounded-full bg-[#F1EBE0] p-1">
                   {LANGUAGE_OPTIONS.map((lang) => {
                     const active = language === lang.id;
                     return (
@@ -564,9 +651,9 @@ export function OpeningExperience() {
                         type="button"
                         onClick={() => handleSwitchLanguage(lang.id)}
                         className={cn(
-                          "whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-bold transition",
+                          "flex-1 rounded-full py-1.5 text-xs font-semibold transition",
                           active
-                            ? "bg-ink text-paper"
+                            ? "bg-paper-surface text-ink shadow-2xs"
                             : "text-ink-muted hover:text-ink"
                         )}
                       >
@@ -575,573 +662,482 @@ export function OpeningExperience() {
                     );
                   })}
                 </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      stopAnySpeech();
+                      voice.stop();
+                      setTimetableOpen(true);
+                    }}
+                    className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-full border border-paper-line bg-paper px-4 text-xs font-semibold text-ink"
+                  >
+                    <CalendarClock className="h-4 w-4 text-accent" />
+                    <span>{copy.timetableBtn}</span>
+                    {timetableProgress.total > 0 && (
+                      <span className="rounded-full bg-[#FEF08A] px-1.5 py-0.5 text-[10px] font-bold text-ink">
+                        {timetableProgress.done}/{timetableProgress.total}
+                      </span>
+                    )}
+                  </button>
+                  <InstallAppButton />
+                </div>
               </div>
-            </header>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </header>
 
-            {/* Main Canvas */}
-            <main className="flex w-full flex-1 flex-col justify-center px-4 py-6 sm:px-8 sm:py-8 lg:px-12 lg:py-8 xl:px-16 2xl:px-20">
-              <AnimatePresence mode="wait">
-                {!showDetails || !activeBand ? (
-                  <motion.div
-                    key="step-band"
-                    initial={{ opacity: 0, y: 12 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -8 }}
-                    transition={{ duration: 0.25 }}
-                    className="grid w-full items-center gap-8 lg:grid-cols-[1fr_1.15fr] lg:gap-12 xl:gap-16"
-                  >
-                    {/* LEFT COLUMN: Clean Headline + Teacher Card */}
-                    <section className="flex flex-col justify-center space-y-6">
-                      <h1 className="text-3xl font-black leading-[1.15] tracking-tight text-ink sm:text-5xl xl:text-[54px]">
-                        {copy.heroLine1}
-                        <br />
-                        <span
-                          className="box-decoration-clone rounded-sm px-1"
-                          style={{
-                            backgroundImage:
-                              "linear-gradient(to top, #FDE047 0%, #FDE047 36%, transparent 36%)",
-                          }}
-                        >
-                          {copy.heroHighlight}
+      {/* ================================================================
+          MAIN BODY: EDITORIAL LANDING vs FOCUSED CLASS PICKER
+      ================================================================ */}
+      <main className="flex w-full flex-1 flex-col">
+        <AnimatePresence mode="wait">
+          {!showDetails || !activeBand ? (
+            <motion.div
+              key="landing-home"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.22 }}
+              className="flex w-full flex-col"
+            >
+              {/* ------------------------------------------------------
+                  EFFORTLESS CALM HERO + OPEN-NOTEBOOK LIVING DEMO
+              ------------------------------------------------------ */}
+              <section className="w-full px-4 pb-8 pt-10 sm:px-8 sm:pb-12 sm:pt-16">
+                <div className="mx-auto max-w-2xl text-center">
+                  <span className="inline-flex items-center gap-2 rounded-full border border-paper-line bg-paper-surface/90 px-3.5 py-1 text-xs font-medium text-ink-muted shadow-2xs">
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                    {copy.heroBadge}
+                  </span>
+
+                  <h1 className="mt-5 font-serif text-[40px] leading-[1.05] tracking-[-0.02em] text-ink sm:text-[62px] lg:text-[72px]">
+                    {copy.heroLine1}
+                    <br />
+                    <span className="highlighter-mark italic">
+                      {copy.heroHighlight}
+                    </span>
+                  </h1>
+
+                  <p className="mx-auto mt-5 max-w-xl text-sm leading-relaxed text-ink-muted sm:text-base lg:text-[17px]">
+                    {copy.heroSub}
+                  </p>
+
+                  {/* Clean Calm CTA Row */}
+                  <div className="mt-7 flex flex-wrap items-center justify-center gap-2.5 sm:gap-3">
+                    <button
+                      type="button"
+                      onClick={scrollToSubjects}
+                      className="inline-flex h-12 items-center justify-center gap-2 rounded-full bg-ink px-7 text-sm font-semibold text-paper shadow-sm transition hover:-translate-y-0.5 hover:bg-ink/90"
+                    >
+                      <span>{copy.ctaStart}</span>
+                      <ArrowRight className="h-4 w-4" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        stopAnySpeech();
+                        voice.stop();
+                        setScanOpen(true);
+                      }}
+                      className="inline-flex h-12 items-center justify-center gap-2 rounded-full border border-paper-line bg-paper-surface px-6 text-sm font-semibold text-ink shadow-2xs transition hover:-translate-y-0.5 hover:border-ink/30"
+                    >
+                      <Camera className="h-4 w-4 text-accent" />
+                      <span>{copy.ctaScan}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        stopAnySpeech();
+                        voice.toggle();
+                      }}
+                      aria-label={copy.micLabel}
+                      title={copy.micLabel}
+                      className={cn(
+                        "inline-flex h-12 items-center justify-center gap-2 rounded-full border transition",
+                        voice.listening
+                          ? "animate-pulse border-rose-500 bg-rose-500 px-5 text-xs font-semibold text-white"
+                          : "w-12 border-paper-line bg-paper-surface text-ink shadow-2xs hover:border-ink/30"
+                      )}
+                    >
+                      {voice.listening ? (
+                        <>
+                          <Square className="h-3.5 w-3.5 fill-current" />
+                          <span>{copy.listeningLabel}</span>
+                        </>
+                      ) : (
+                        <Mic className="h-4 w-4" />
+                      )}
+                    </button>
+                  </div>
+
+                  {/* Live Spoken Transcript Pill (Only when mic is active) */}
+                  <AnimatePresence>
+                    {voice.listening && (
+                      <motion.div
+                        initial={{ opacity: 0, y: -4 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, y: -4 }}
+                        className="mx-auto mt-3.5 inline-flex max-w-md items-center gap-2 rounded-full border border-rose-200 bg-rose-50 px-4 py-1.5 text-xs font-medium text-rose-900"
+                      >
+                        <span className="h-2 w-2 shrink-0 animate-ping rounded-full bg-rose-500" />
+                        <span className="truncate">
+                          {liveVoiceText || copy.listeningLabel}
                         </span>
-                      </h1>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
 
-                      {/* Teacher Card */}
-                      <div className="rounded-3xl border-2 border-ink/80 bg-paper-surface p-5 shadow-[5px_5px_0px_#E5E2D9] sm:p-6">
-                        <div className="flex items-start gap-4">
-                          <TeacherAvatar
-                            teacherId={teacher.id}
-                            size="lg"
-                            isSpeaking={isSpeaking}
-                          />
+                  <p className="mt-4 text-xs text-ink-muted">
+                    {copy.trustLine}
+                  </p>
+                </div>
 
-                          <div className="min-w-0 flex-1 space-y-1.5">
-                            <span className="block whitespace-nowrap text-base font-extrabold text-ink">
-                              {getTeacherLabel(teacher.id, language)}
-                            </span>
-                            <p className="text-sm leading-relaxed text-ink sm:text-[15px]">
-                              {greetingText}
-                            </p>
-                          </div>
-                        </div>
+                {/* Open 2-Page Living Smart Notebook Demo */}
+                <div className="mt-10 sm:mt-14">
+                  <LiveBoardPreview
+                    language={language}
+                    teacherId={teacherId}
+                    onSwitchTeacher={(id) => setTeacherId(id)}
+                    onTryTopic={(topic, cls, subj) =>
+                      launchTopicInClassroom(topic, cls, subj)
+                    }
+                  />
+                </div>
+              </section>
 
-                        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-paper-line pt-4">
-                          <div className="inline-flex items-center rounded-full border border-paper-line bg-paper p-1">
-                            {TEACHERS.map((t) => {
-                              const active = t.id === teacherId;
-                              return (
-                                <button
-                                  key={t.id}
-                                  type="button"
-                                  onClick={() => handleSwitchTeacher(t.id)}
-                                  className={cn(
-                                    "whitespace-nowrap rounded-full px-3.5 py-1.5 text-xs font-bold transition",
-                                    active
-                                      ? "bg-ink text-paper"
-                                      : "text-ink-muted hover:text-ink"
-                                  )}
-                                >
-                                  {getTeacherLabel(t.id, language)}
-                                </button>
-                              );
-                            })}
-                          </div>
+              {/* ------------------------------------------------------
+                  ALL EDITORIAL STORYTELLING SECTIONS
+              ------------------------------------------------------ */}
+              <LandingSections
+                language={language}
+                onStartFree={scrollToSubjects}
+                onOpenScan={() => {
+                  stopAnySpeech();
+                  voice.stop();
+                  setScanOpen(true);
+                }}
+                onPickBand={handlePickBand}
+                onQuickTopic={(topic, cls, subj) =>
+                  launchTopicInClassroom(topic, cls, subj)
+                }
+                onSelectPlan={handleSelectPlan}
+              />
 
-                          <button
-                            type="button"
-                            onClick={handleToggleGreetingSpeech}
-                            className={cn(
-                              "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-4 py-1.5 text-xs font-bold transition",
-                              isSpeaking
-                                ? "border-ink bg-highlight text-ink"
-                                : "border-ink/20 bg-paper text-ink hover:border-ink hover:bg-highlight/50"
-                            )}
-                          >
-                            {isSpeaking ? (
-                              <>
-                                <Square className="h-3 w-3 fill-current" />
-                                {copy.stop}
-                              </>
-                            ) : (
-                              <>
-                                <Volume2 className="h-3.5 w-3.5" />
-                                {copy.listen}
-                              </>
-                            )}
-                          </button>
-                        </div>
-                      </div>
-                    </section>
+              {/* Mobile bottom clearance for sticky bar */}
+              <div className="h-16 md:hidden" />
+            </motion.div>
+          ) : (
+            /* ==========================================================
+               FOCUSED CLASS / STREAM / SUBJECT PICKER VIEW
+            ========================================================== */
+            <motion.div
+              key="step-details"
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.22 }}
+              className="mx-auto grid w-full max-w-[1080px] items-start gap-6 px-4 py-10 sm:px-8 sm:py-14 lg:grid-cols-[1fr_340px] xl:gap-8"
+            >
+              <section className="shadow-notebook rounded-[26px] bg-paper-surface p-5 sm:p-8">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-paper-line pb-4">
+                  <button
+                    type="button"
+                    onClick={handleBackToHome}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-paper-line bg-paper px-4 py-2 text-xs font-semibold text-ink transition hover:border-ink/30"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    {copy.back}
+                  </button>
+                  <div className="flex items-center gap-2">
+                    <span className="rounded-full bg-paper px-3 py-1 text-xs font-medium text-ink-muted">
+                      {copy.bandChip[activeBand.id]}
+                    </span>
+                    <span className="rounded-full bg-[#FEF08A] px-3.5 py-1 text-xs font-semibold text-ink">
+                      {activeBand.label}
+                    </span>
+                  </div>
+                </div>
 
-                    {/* RIGHT COLUMN: Class Grid + Demo + Scan + Live Voice Mic */}
-                    <section className="flex flex-col justify-center space-y-5">
-                      <div className="flex items-center justify-between gap-4">
-                        <h2 className="text-xl font-black tracking-tight text-ink sm:text-2xl">
-                          {copy.pickTitle}
-                        </h2>
+                {/* 1. Exact Class */}
+                <div className="mt-6">
+                  <p className="mb-3 text-xs font-semibold uppercase tracking-wider text-ink-muted">
+                    {copy.stepClass}
+                  </p>
+                  <div className="flex flex-wrap gap-2.5">
+                    {activeBand.classes.map((cls) => {
+                      const active = selectedClass === cls;
+                      return (
                         <button
+                          key={cls}
                           type="button"
-                          onClick={() => {
-                            stopGreetingSpeech();
-                            voice.toggle();
-                          }}
+                          onClick={() => setSelectedClass(cls)}
                           className={cn(
-                            "inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-full border-2 border-ink shadow-[2px_2px_0px_#1A1A1A] transition",
-                            voice.listening
-                              ? "animate-pulse bg-rose-500 px-4 text-xs font-extrabold text-white"
-                              : "w-11 bg-paper-surface text-ink hover:-translate-y-0.5 hover:bg-highlight"
+                            "min-w-24 rounded-2xl border px-5 py-3 text-sm font-semibold transition",
+                            active
+                              ? "border-ink bg-ink text-paper shadow-xs"
+                              : "border-paper-line bg-paper text-ink hover:border-ink/30"
                           )}
-                          aria-label={copy.micLabel}
-                          title={copy.micLabel}
                         >
-                          {voice.listening ? (
-                            <>
-                              <Square className="h-3.5 w-3.5 fill-current" />
-                              <span>{copy.listeningLabel}</span>
-                            </>
-                          ) : (
-                            <Mic className="h-5 w-5" />
-                          )}
+                          Class {cls}
                         </button>
-                      </div>
+                      );
+                    })}
+                  </div>
+                </div>
 
-                      {/* Live Spoken Transcript Pill (only while mic is active) */}
-                      <AnimatePresence>
-                        {voice.listening && (
-                          <motion.div
-                            initial={{ opacity: 0, y: -4 }}
-                            animate={{ opacity: 1, y: 0 }}
-                            exit={{ opacity: 0, y: -4 }}
-                            className="flex items-center gap-2.5 rounded-2xl border border-rose-300 bg-rose-50/90 px-4 py-2.5 text-xs font-bold text-rose-950"
+                {/* 2. Stream Selector */}
+                {activeBand.streams && (
+                  <div className="mt-7">
+                    <p className="mb-3 text-xs font-semibold uppercase tracking-wider text-ink-muted">
+                      {copy.stepStream}
+                    </p>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      {activeBand.streams.map((stream) => {
+                        const active = selectedStream === stream.id;
+                        return (
+                          <button
+                            key={stream.id}
+                            type="button"
+                            onClick={() => setSelectedStream(stream.id)}
+                            className={cn(
+                              "rounded-2xl border p-4 text-left transition",
+                              active
+                                ? "border-ink bg-[#FEF08A]/35 shadow-xs"
+                                : "border-paper-line bg-paper hover:border-ink/30"
+                            )}
                           >
-                            <span className="h-2 w-2 shrink-0 animate-ping rounded-full bg-rose-500" />
-                            <span className="truncate">
-                              {liveVoiceText || copy.listeningLabel}
-                            </span>
-                          </motion.div>
-                        )}
-                      </AnimatePresence>
-
-                      <div className="grid gap-4 sm:grid-cols-2">
-                        {CLASS_BANDS.map((band) => {
-                          const meta = copy.bandMeta[band.id];
-                          return (
-                            <button
-                              key={band.id}
-                              type="button"
-                              onClick={() => handlePickBand(band.id)}
-                              className="group flex min-h-40 flex-col justify-between rounded-3xl border-2 border-ink/20 bg-paper-surface p-5 text-left shadow-[3px_3px_0px_#E5E2D9] transition hover:-translate-y-0.5 hover:border-ink hover:shadow-[5px_5px_0px_#1A1A1A] active:translate-y-0 sm:p-6"
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="inline-flex items-center gap-2">
-                                  <span className="inline-flex h-10 w-10 items-center justify-center rounded-2xl border border-paper-line bg-paper text-ink transition group-hover:border-ink group-hover:bg-highlight">
-                                    {band.id === "class-1-5" ? (
-                                      <Sparkles className="h-5 w-5" />
-                                    ) : band.id === "class-6-10" ? (
-                                      <BookOpen className="h-5 w-5" />
-                                    ) : (
-                                      <GraduationCap className="h-5 w-5" />
-                                    )}
-                                  </span>
-                                  <span className="whitespace-nowrap rounded-full bg-paper px-2.5 py-1 text-[11px] font-bold text-ink-muted">
-                                    {meta.chip}
-                                  </span>
-                                </span>
-                                <ChevronRight className="h-5 w-5 text-ink-muted transition group-hover:translate-x-0.5 group-hover:text-ink" />
-                              </div>
-
-                              <div className="mt-4">
-                                <h3 className="text-xl font-black tracking-tight text-ink sm:text-2xl">
-                                  {band.label}
-                                </h3>
-                                <div className="mt-2.5 flex flex-wrap gap-1.5">
-                                  {meta.previewTags.map((tag) => (
-                                    <span
-                                      key={tag}
-                                      className="rounded-md border border-paper-line bg-paper px-2 py-0.5 text-[10px] font-bold text-ink-muted transition group-hover:border-ink/20 group-hover:text-ink"
-                                    >
-                                      {tag}
-                                    </span>
-                                  ))}
-                                </div>
-                              </div>
-                            </button>
-                          );
-                        })}
-
-                        {/* 30-Sec Live Demo Card */}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            stopGreetingSpeech();
-                            voice.stop();
-                            setDemoOpen(true);
-                          }}
-                          className="group relative flex min-h-40 flex-col justify-between overflow-hidden rounded-3xl border-2 border-ink bg-highlight p-5 text-left shadow-[4px_4px_0px_#1A1A1A] transition hover:-translate-y-0.5 hover:shadow-[6px_6px_0px_#1A1A1A] active:translate-y-0 sm:p-6"
-                        >
-                          <div className="relative z-10 flex items-center justify-end">
-                            <span className="inline-flex h-10 w-10 items-center justify-center rounded-full border-2 border-ink bg-paper-surface text-ink transition group-hover:translate-x-0.5">
-                              <ArrowRight className="h-5 w-5" />
-                            </span>
-                          </div>
-
-                          <div className="relative z-10 mt-3 flex items-end justify-between gap-3">
-                            <div>
-                              <h3 className="text-xl font-black tracking-tight text-ink sm:text-2xl">
-                                {copy.demoTitle}
-                              </h3>
-                              <p className="mt-2 inline-flex items-center gap-1 rounded-md border border-ink/20 bg-paper-surface/75 px-2 py-0.5 text-[10px] font-bold text-ink">
-                                {copy.demoTopicsLabel}
-                              </p>
-                            </div>
-
-                            <div
-                              aria-hidden="true"
-                              className="hidden shrink-0 rotate-3 rounded-xl border-2 border-ink bg-paper p-1.5 shadow-[2px_2px_0px_#1A1A1A] transition duration-300 group-hover:rotate-1 sm:block"
-                            >
-                              <svg
-                                viewBox="0 0 64 40"
-                                className="h-10 w-16"
-                                fill="none"
-                              >
-                                <path
-                                  d="M 8 6 V 34 H 56"
-                                  stroke="#1A1A1A"
-                                  strokeWidth={1.8}
-                                  strokeLinecap="round"
-                                />
-                                <line
-                                  x1={14}
-                                  y1={11}
-                                  x2={50}
-                                  y2={30}
-                                  stroke="#2563EB"
-                                  strokeWidth={2}
-                                  strokeLinecap="round"
-                                />
-                                <line
-                                  x1={14}
-                                  y1={30}
-                                  x2={50}
-                                  y2={11}
-                                  stroke="#1A1A1A"
-                                  strokeWidth={1.8}
-                                  strokeLinecap="round"
-                                />
-                                <circle
-                                  cx={32}
-                                  cy={20.5}
-                                  r={3.5}
-                                  fill="#FDE047"
-                                  stroke="#1A1A1A"
-                                  strokeWidth={1.5}
-                                />
-                              </svg>
-                              <span className="mt-0.5 block text-center text-[8px] font-extrabold text-ink-muted">
-                                {copy.demoFigureLabel}
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-sm font-semibold text-ink">
+                                {stream.label}
                               </span>
+                              {active && (
+                                <Check className="h-4 w-4 shrink-0 text-ink" />
+                              )}
                             </div>
-                          </div>
-                        </button>
-                      </div>
+                            <p className="mt-1 text-xs text-ink-muted">
+                              {stream.description}
+                            </p>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
-                      {/* Clean Photo Scan Bar */}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          stopGreetingSpeech();
-                          voice.stop();
-                          setScanOpen(true);
-                        }}
-                        className="group flex w-full items-center justify-between gap-3 rounded-3xl border-2 border-dashed border-ink/35 bg-paper-surface/95 px-5 py-3.5 text-left transition hover:border-ink hover:bg-paper-surface hover:shadow-[3px_3px_0px_#E5E2D9] sm:px-6"
-                      >
-                        <div className="flex items-center gap-3">
-                          <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-accent/20 bg-accent/10 text-accent transition group-hover:border-ink group-hover:bg-accent group-hover:text-white">
-                            <Camera className="h-5 w-5" />
-                          </span>
-                          <p className="text-sm font-extrabold text-ink sm:text-base">
-                            {copy.scanTitle}
-                          </p>
-                        </div>
-                        <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-ink/20 bg-paper px-4 py-2 text-xs font-bold text-ink transition group-hover:border-ink group-hover:bg-highlight">
-                          {copy.scanAction}
-                          <ArrowRight className="h-3.5 w-3.5" />
-                        </span>
-                      </button>
-                    </section>
-                  </motion.div>
-                ) : (
-                  <motion.div
-                    key="step-details"
-                    initial={{ opacity: 0, y: 12 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -8 }}
-                    transition={{ duration: 0.25 }}
-                    className="grid w-full items-start gap-6 lg:grid-cols-[1fr_360px] xl:gap-8"
-                  >
-                    {/* Main Selection Panel */}
-                    <section className="rounded-3xl border-2 border-ink/20 bg-paper-surface p-5 shadow-[4px_4px_0px_#E5E2D9] sm:p-8">
-                      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-paper-line pb-4">
+                {/* 3. Subject Selector */}
+                {subjectList.length > 0 && (
+                  <div className="mt-7">
+                    <p className="mb-3 text-xs font-semibold uppercase tracking-wider text-ink-muted">
+                      {copy.stepSubject(Boolean(activeBand.streams))}
+                    </p>
+                    <div className="flex flex-wrap gap-2.5">
+                      {subjectList.map((subject) => {
+                        const active = selectedSubject === subject;
+                        return (
+                          <button
+                            key={subject}
+                            type="button"
+                            onClick={() => setSelectedSubject(subject)}
+                            className={cn(
+                              "rounded-full border px-5 py-2.5 text-sm font-medium transition",
+                              active
+                                ? "border-ink bg-[#FEF08A] text-ink"
+                                : "border-paper-line bg-paper text-ink hover:border-ink/30"
+                            )}
+                          >
+                            {subject}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Exam Focus */}
+                {activeBand.streams && activeStream && (
+                  <div className="mt-7 rounded-2xl border border-paper-line bg-paper p-4">
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                      <span className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
+                        {copy.focusLabel}
+                      </span>
+                      <div className="flex flex-wrap gap-2">
                         <button
                           type="button"
-                          onClick={handleBackToHome}
-                          className="inline-flex items-center gap-1.5 rounded-full border border-paper-line bg-paper px-4 py-2 text-xs font-bold text-ink transition hover:border-ink"
+                          onClick={() => setExamMode("board")}
+                          className={cn(
+                            "whitespace-nowrap rounded-full px-4 py-2 text-xs font-semibold transition",
+                            examMode === "board"
+                              ? "bg-ink text-paper"
+                              : "border border-paper-line bg-paper-surface text-ink-muted hover:text-ink"
+                          )}
                         >
-                          <ArrowLeft className="h-3.5 w-3.5" />
-                          {copy.back}
+                          {copy.focusBoard}
                         </button>
-                        <div className="flex items-center gap-2">
-                          <span className="rounded-full bg-paper px-3 py-1 text-xs font-bold text-ink-muted">
-                            {copy.bandMeta[activeBand.id].chip}
-                          </span>
-                          <span className="rounded-full border border-ink/20 bg-highlight px-3.5 py-1 text-xs font-black text-ink">
-                            {activeBand.label}
-                          </span>
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setExamMode("competitive")}
+                          className={cn(
+                            "whitespace-nowrap rounded-full px-4 py-2 text-xs font-semibold transition",
+                            examMode === "competitive"
+                              ? "bg-accent text-white"
+                              : "border border-paper-line bg-paper-surface text-ink-muted hover:text-ink"
+                          )}
+                        >
+                          {copy.focusEntrance} (
+                          {activeStream.competitiveTags?.join(" / ") ?? "CUET"})
+                        </button>
                       </div>
-
-                      {/* 1. Exact Class */}
-                      <div className="mt-6">
-                        <p className="mb-3 text-xs font-extrabold uppercase tracking-wider text-ink-muted">
-                          {copy.stepClass}
-                        </p>
-                        <div className="flex flex-wrap gap-2.5">
-                          {activeBand.classes.map((cls) => {
-                            const active = selectedClass === cls;
-                            return (
-                              <button
-                                key={cls}
-                                type="button"
-                                onClick={() => setSelectedClass(cls)}
-                                className={cn(
-                                  "min-w-24 rounded-2xl border-2 px-5 py-3 text-sm font-extrabold transition sm:text-base",
-                                  active
-                                    ? "border-ink bg-ink text-paper shadow-[3px_3px_0px_#FDE047]"
-                                    : "border-paper-line bg-paper text-ink hover:border-ink/50"
-                                )}
-                              >
-                                Class {cls}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-
-                      {/* 2. Stream Selector */}
-                      {activeBand.streams && (
-                        <div className="mt-7">
-                          <p className="mb-3 text-xs font-extrabold uppercase tracking-wider text-ink-muted">
-                            {copy.stepStream}
-                          </p>
-                          <div className="grid gap-3 sm:grid-cols-2">
-                            {activeBand.streams.map((stream) => {
-                              const active = selectedStream === stream.id;
-                              return (
-                                <button
-                                  key={stream.id}
-                                  type="button"
-                                  onClick={() => setSelectedStream(stream.id)}
-                                  className={cn(
-                                    "rounded-2xl border-2 p-4 text-left transition",
-                                    active
-                                      ? "border-ink bg-highlight/45 shadow-[3px_3px_0px_#1A1A1A]"
-                                      : "border-paper-line bg-paper hover:border-ink/50"
-                                  )}
-                                >
-                                  <div className="flex items-center justify-between gap-2">
-                                    <span className="text-sm font-extrabold text-ink sm:text-base">
-                                      {stream.label}
-                                    </span>
-                                    {active && (
-                                      <Check className="h-4 w-4 shrink-0 text-ink" />
-                                    )}
-                                  </div>
-                                  <p className="mt-1 text-xs font-medium text-ink-muted sm:text-sm">
-                                    {stream.description}
-                                  </p>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      )}
-
-                      {/* 3. Subject Selector */}
-                      {subjectList.length > 0 && (
-                        <div className="mt-7">
-                          <p className="mb-3 text-xs font-extrabold uppercase tracking-wider text-ink-muted">
-                            {copy.stepSubject(Boolean(activeBand.streams))}
-                          </p>
-                          <div className="flex flex-wrap gap-2.5">
-                            {subjectList.map((subject) => {
-                              const active = selectedSubject === subject;
-                              return (
-                                <button
-                                  key={subject}
-                                  type="button"
-                                  onClick={() => setSelectedSubject(subject)}
-                                  className={cn(
-                                    "rounded-full border-2 px-5 py-2.5 text-sm font-bold transition",
-                                    active
-                                      ? "border-ink bg-highlight text-ink"
-                                      : "border-paper-line bg-paper text-ink hover:border-ink/50"
-                                  )}
-                                >
-                                  {subject}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Exam Focus for Class 11–12 */}
-                      {activeBand.streams && activeStream && (
-                        <div className="mt-7 rounded-2xl border border-paper-line bg-paper p-4">
-                          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                            <span className="text-xs font-extrabold uppercase tracking-wider text-ink-muted">
-                              {copy.focusLabel}
-                            </span>
-                            <div className="flex flex-wrap gap-2">
-                              <button
-                                type="button"
-                                onClick={() => setExamMode("board")}
-                                className={cn(
-                                  "whitespace-nowrap rounded-full px-4 py-2 text-xs font-bold transition",
-                                  examMode === "board"
-                                    ? "bg-ink text-paper"
-                                    : "border border-paper-line bg-paper-surface text-ink-muted hover:text-ink"
-                                )}
-                              >
-                                {copy.focusBoard}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setExamMode("competitive")}
-                                className={cn(
-                                  "whitespace-nowrap rounded-full px-4 py-2 text-xs font-bold transition",
-                                  examMode === "competitive"
-                                    ? "bg-accent text-white"
-                                    : "border border-paper-line bg-paper-surface text-ink-muted hover:text-ink"
-                                )}
-                              >
-                                {copy.focusEntrance} (
-                                {activeStream.competitiveTags?.join(" / ") ??
-                                  "CUET"}
-                                )
-                              </button>
-                            </div>
-                          </div>
-                        </div>
-                      )}
-                    </section>
-
-                    {/* Sticky Summary Card */}
-                    <aside className="rounded-3xl border-2 border-ink bg-paper-surface p-5 shadow-[5px_5px_0px_#1A1A1A] lg:sticky lg:top-24 sm:p-6">
-                      <div className="flex items-center gap-3">
-                        <TeacherAvatar
-                          teacherId={teacher.id}
-                          size="sm"
-                          showStatus={false}
-                        />
-                        <div>
-                          <h2 className="text-base font-black text-ink">
-                            {copy.summaryTitle}
-                          </h2>
-                          <p className="text-xs font-medium text-ink-muted">
-                            {getTeacherLabel(teacher.id, language)}
-                          </p>
-                        </div>
-                      </div>
-
-                      <dl className="mt-4 space-y-3 border-y border-paper-line py-4 text-sm">
-                        <div className="flex items-center justify-between gap-2">
-                          <dt className="font-medium text-ink-muted">
-                            {copy.summaryTeacher}
-                          </dt>
-                          <dd className="font-extrabold text-ink">
-                            {getTeacherLabel(teacher.id, language)}
-                          </dd>
-                        </div>
-                        <div className="flex items-center justify-between gap-2">
-                          <dt className="font-medium text-ink-muted">
-                            {copy.summaryClass}
-                          </dt>
-                          <dd className="font-extrabold text-ink">
-                            {selectedClass
-                              ? `Class ${selectedClass}`
-                              : copy.notPicked}
-                          </dd>
-                        </div>
-                        {activeBand.streams && (
-                          <div className="flex items-center justify-between gap-2">
-                            <dt className="font-medium text-ink-muted">
-                              {copy.summaryStream}
-                            </dt>
-                            <dd className="font-extrabold text-ink">
-                              {activeStream?.shortLabel ?? copy.notPicked}
-                            </dd>
-                          </div>
-                        )}
-                        <div className="flex items-center justify-between gap-2">
-                          <dt className="font-medium text-ink-muted">
-                            {copy.summarySubject}
-                          </dt>
-                          <dd className="text-right font-extrabold text-ink">
-                            {selectedSubject ?? copy.notPicked}
-                          </dd>
-                        </div>
-                      </dl>
-
-                      <button
-                        type="button"
-                        disabled={!canStart}
-                        onClick={handleStartClassroom}
-                        className={cn(
-                          "mt-5 inline-flex h-12 w-full items-center justify-center gap-2 rounded-2xl text-sm font-extrabold transition",
-                          canStart
-                            ? "bg-ink text-paper hover:bg-ink/90"
-                            : "cursor-not-allowed bg-paper-line text-ink-muted"
-                        )}
-                      >
-                        {copy.startBtn}
-                        <ArrowRight className="h-4 w-4" />
-                      </button>
-                    </aside>
-                  </motion.div>
+                    </div>
+                  </div>
                 )}
-              </AnimatePresence>
-            </main>
+              </section>
+
+              {/* Sticky Summary Card */}
+              <aside className="shadow-notebook rounded-[26px] bg-paper-surface p-6 lg:sticky lg:top-24">
+                <div className="flex items-center gap-3">
+                  <TeacherAvatar
+                    teacherId={teacher.id}
+                    size="sm"
+                    showStatus={false}
+                  />
+                  <div>
+                    <h2 className="font-serif text-2xl text-ink">
+                      {copy.summaryTitle}
+                    </h2>
+                    <p className="text-xs text-ink-muted">
+                      {getTeacherLabel(teacher.id, language)}
+                    </p>
+                  </div>
+                </div>
+
+                <dl className="mt-5 space-y-3 border-y border-paper-line py-4 text-sm">
+                  <div className="flex items-center justify-between gap-2">
+                    <dt className="text-ink-muted">{copy.summaryTeacher}</dt>
+                    <dd className="font-semibold text-ink">
+                      {getTeacherLabel(teacher.id, language)}
+                    </dd>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <dt className="text-ink-muted">{copy.summaryClass}</dt>
+                    <dd className="font-semibold text-ink">
+                      {selectedClass
+                        ? `Class ${selectedClass}`
+                        : copy.notPicked}
+                    </dd>
+                  </div>
+                  {activeBand.streams && (
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="text-ink-muted">{copy.summaryStream}</dt>
+                      <dd className="font-semibold text-ink">
+                        {activeStream?.shortLabel ?? copy.notPicked}
+                      </dd>
+                    </div>
+                  )}
+                  <div className="flex items-center justify-between gap-2">
+                    <dt className="text-ink-muted">{copy.summarySubject}</dt>
+                    <dd className="text-right font-semibold text-ink">
+                      {selectedSubject ?? copy.notPicked}
+                    </dd>
+                  </div>
+                </dl>
+
+                <button
+                  type="button"
+                  disabled={!canStart}
+                  onClick={handleStartClassroom}
+                  className={cn(
+                    "mt-5 inline-flex h-12 w-full items-center justify-center gap-2 rounded-full text-sm font-semibold transition",
+                    canStart
+                      ? "bg-ink text-paper hover:bg-ink/90"
+                      : "cursor-not-allowed bg-paper-line text-ink-muted"
+                  )}
+                >
+                  <span>{copy.startBtn}</span>
+                  <ArrowRight className="h-4 w-4" />
+                </button>
+              </aside>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </main>
+
+      {/* ================================================================
+          MOBILE STICKY BOTTOM BAR
+      ================================================================ */}
+      <AnimatePresence>
+        {!showDetails && showStickyMobileBar && (
+          <motion.div
+            initial={{ y: 80, opacity: 0 }}
+            animate={{ y: 0, opacity: 1 }}
+            exit={{ y: 80, opacity: 0 }}
+            transition={{ duration: 0.2 }}
+            className="pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-paper-line bg-paper-surface/95 px-4 pt-2.5 backdrop-blur-md md:hidden"
+          >
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={scrollToSubjects}
+                className="inline-flex h-11 flex-1 items-center justify-center gap-1.5 rounded-full bg-ink px-4 text-xs font-semibold text-paper"
+              >
+                <span>{copy.ctaStart}</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  stopAnySpeech();
+                  voice.stop();
+                  setScanOpen(true);
+                }}
+                className="inline-flex h-11 items-center justify-center gap-1.5 rounded-full border border-paper-line bg-paper px-4 text-xs font-semibold text-ink"
+              >
+                <Camera className="h-4 w-4 text-accent" />
+                <span>{copy.scanShort}</span>
+              </button>
+            </div>
           </motion.div>
         )}
       </AnimatePresence>
 
-      {/* Lightweight Toast */}
+      {/* Toast */}
       <AnimatePresence>
         {infoToast && (
           <motion.div
             initial={{ opacity: 0, y: 16 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 16 }}
-            className="fixed bottom-5 left-1/2 z-40 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 rounded-2xl border border-ink bg-ink px-4 py-3 text-center text-xs font-semibold text-paper shadow-lg"
+            className="fixed bottom-20 left-1/2 z-50 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 rounded-full bg-ink px-5 py-3 text-center text-xs font-medium text-paper shadow-lg md:bottom-6"
           >
             {infoToast}
           </motion.div>
         )}
       </AnimatePresence>
 
-      <MagicDemoModal
-        open={demoOpen}
-        teacher={teacher}
-        onClose={() => setDemoOpen(false)}
-        onPickClass={handleBackToHome}
-      />
-
       <PhotoScanModal
         open={scanOpen}
         onClose={() => setScanOpen(false)}
         language={language}
         onConfirmQuestion={handleScannedQuestion}
+      />
+
+      <TimetableModal
+        open={timetableOpen}
+        onClose={() => setTimetableOpen(false)}
+        classLevel={effectiveClass}
+        activeSubject={selectedSubject}
+        language={language}
+        onStartStudySlot={(topicPrompt, slotSubject) => {
+          launchTopicInClassroom(topicPrompt, effectiveClass, slotSubject);
+        }}
+        onTimetableUpdated={() => {
+          setTimetableProgress(getTodayTimetableProgress(effectiveClass));
+        }}
       />
     </div>
   );

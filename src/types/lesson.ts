@@ -1,6 +1,10 @@
 ﻿import { z } from "zod";
 
+export const LessonPacingTierSchema = z.enum(["quick", "standard", "deep"]);
+export type LessonPacingTier = z.infer<typeof LessonPacingTierSchema>;
+
 export const TeachRequestSchema = z.object({
+  stage: z.enum(["full", "roadmap"]).default("full"),
   topic: z.string().trim().min(2).max(3000),
   classLevel: z.number().int().min(1).max(12),
   stream: z
@@ -183,6 +187,37 @@ export const VisualSpecSchema = z.object({
 });
 export type VisualSpec = z.infer<typeof VisualSpecSchema>;
 
+// Beat-by-beat visual + voice reveal unit inside each step
+export const LessonBeatKindSchema = z.enum([
+  "bullet",
+  "formula",
+  "example",
+  "trap",
+  "diagram_focus",
+  "table_row",
+]);
+export type LessonBeatKind = z.infer<typeof LessonBeatKindSchema>;
+
+export const LessonBeatSchema = z.object({
+  beatId: z.string().trim().min(1),
+  kind: LessonBeatKindSchema.default("bullet"),
+  label: z.string().trim().nullish(),
+  text: z.string().trim().min(1),
+  highlightTerms: z.array(z.string().trim().min(1)).default([]),
+  mathLatex: z.string().trim().nullish(),
+  diagramFocus: z.string().trim().nullish(),
+  speech: z.string().trim().min(1),
+  voiceScript: z.string().trim().nullish(),
+});
+export type LessonBeat = z.infer<typeof LessonBeatSchema>;
+
+export const RecapRowSchema = z.object({
+  concept: z.string().trim().min(1),
+  keyPoint: z.string().trim().min(1),
+  formulaOrExample: z.string().trim().nullish(),
+});
+export type RecapRow = z.infer<typeof RecapRowSchema>;
+
 export const LessonStepSchema = z.object({
   stepNumber: z.coerce.number().int().min(1).default(1),
   title: z.string().trim().min(1),
@@ -202,6 +237,8 @@ export const LessonStepSchema = z.object({
   diagramFocus: z.string().trim().nullish(),
   noteHeading: z.string().trim().min(1),
   noteBullets: z.array(z.string().trim().min(1)).default([]),
+  // Optional so existing saved lessons & demo lessons stay 100% compatible
+  beats: z.array(LessonBeatSchema).optional(),
 });
 export type LessonStep = z.infer<typeof LessonStepSchema>;
 
@@ -275,8 +312,101 @@ export const LessonPlanSchema = z.object({
   examNotes: ExamNotesSchema,
   keyTerms: z.array(KeyTermSchema).default([]),
   quickChecks: z.array(QuickCheckSchema).default([]),
+  // New optional metadata for 2-stage pacing & end-of-lesson recap
+  pacingTier: LessonPacingTierSchema.nullish(),
+  estimatedMinutes: z.coerce.number().min(1).max(12).nullish(),
+  recapRows: z.array(RecapRowSchema).optional(),
+  nextTopicSuggestion: z.string().trim().nullish(),
 });
 export type LessonPlan = z.infer<typeof LessonPlanSchema>;
+
+// ============================================================================
+// 2-STAGE FAST CLASSROOM SCHEMAS (Stage 1: Roadmap -> Stage 2: Step -> Wrapup)
+// ============================================================================
+
+export const RoadmapStepOutlineSchema = z.object({
+  stepNumber: z.coerce.number().int().min(1),
+  title: z.string().trim().min(1),
+  goal: z.string().trim().min(1),
+  estimatedSec: z.coerce.number().int().min(20).max(180).default(60),
+  diagramFocus: z.string().trim().nullish(),
+});
+export type RoadmapStepOutline = z.infer<typeof RoadmapStepOutlineSchema>;
+
+export const LessonRoadmapSchema = z.object({
+  mode: z.enum(["concept", "problem"]).default("concept"),
+  syllabusCheck: SyllabusCheckSchema.optional(),
+  title: z.string().trim().min(1),
+  subject: z.string().trim().min(1),
+  classLevel: z.coerce.number().int().min(1).max(12).default(10),
+  summary: z.string().trim().min(1),
+  problemStatement: z.string().trim().nullish(),
+  conceptIntuition: z.string().trim().nullish(),
+  givenData: z.array(GivenItemSchema).default([]),
+  pacingTier: LessonPacingTierSchema.default("standard"),
+  estimatedMinutes: z.coerce.number().min(1.5).max(8).default(4),
+  needsDiagram: z.boolean().default(false),
+  diagramTitle: z.string().trim().nullish(),
+  diagramSearchQuery: z.string().trim().nullish(),
+  diagramPrompt: z.string().trim().nullish(),
+  diagramLabels: z.array(DiagramLabelSchema).default([]),
+  visualSpec: VisualSpecSchema.nullish(),
+  steps: z.array(RoadmapStepOutlineSchema).min(2).max(5),
+  nextTopicSuggestion: z.string().trim().nullish(),
+});
+export type LessonRoadmap = z.infer<typeof LessonRoadmapSchema>;
+
+export const TeachStepRequestSchema = z.object({
+  stage: z.literal("step"),
+  topic: z.string().trim().min(2).max(3000),
+  lessonTitle: z.string().trim().min(1).max(300),
+  mode: z.enum(["concept", "problem"]).default("concept"),
+  classLevel: z.number().int().min(1).max(12),
+  stream: z
+    .enum(["science", "commerce", "arts", "languages-electives"])
+    .nullable()
+    .optional(),
+  subject: z.string().trim().min(1).max(80).default("General"),
+  teacherId: z.enum(["aarav", "ananya"]).default("aarav"),
+  language: z.enum(["hinglish", "english", "hindi"]).default("hinglish"),
+  examMode: z.enum(["board", "competitive"]).default("board"),
+  pacingTier: LessonPacingTierSchema.default("standard"),
+  stepNumber: z.number().int().min(1).max(6),
+  totalSteps: z.number().int().min(1).max(6),
+  stepTitle: z.string().trim().min(1).max(200),
+  stepGoal: z.string().trim().min(1).max(400),
+  previousStepTitles: z.array(z.string().trim()).default([]),
+  diagramLabels: z.array(z.string().trim()).default([]),
+  diagramFocusHint: z.string().trim().nullish(),
+});
+export type TeachStepRequest = z.infer<typeof TeachStepRequestSchema>;
+
+export const TeachWrapupRequestSchema = z.object({
+  stage: z.literal("wrapup"),
+  topic: z.string().trim().min(2).max(3000),
+  lessonTitle: z.string().trim().min(1).max(300),
+  mode: z.enum(["concept", "problem"]).default("concept"),
+  classLevel: z.number().int().min(1).max(12),
+  subject: z.string().trim().min(1).max(80).default("General"),
+  teacherId: z.enum(["aarav", "ananya"]).default("aarav"),
+  language: z.enum(["hinglish", "english", "hindi"]).default("hinglish"),
+  examMode: z.enum(["board", "competitive"]).default("board"),
+  stepHeadings: z.array(z.string().trim().min(1)).default([]),
+  finalAnswer: z.string().trim().nullish(),
+});
+export type TeachWrapupRequest = z.infer<typeof TeachWrapupRequestSchema>;
+
+export const LessonWrapupSchema = z.object({
+  finalAnswer: z.string().trim().nullish(),
+  verificationNote: z.string().trim().nullish(),
+  workedExample: WorkedExampleSchema.nullish(),
+  examNotes: ExamNotesSchema,
+  keyTerms: z.array(KeyTermSchema).default([]),
+  quickChecks: z.array(QuickCheckSchema).default([]),
+  recapRows: z.array(RecapRowSchema).default([]),
+  nextTopicSuggestion: z.string().trim().nullish(),
+});
+export type LessonWrapup = z.infer<typeof LessonWrapupSchema>;
 
 export const DiagramRequestSchema = z.object({
   topic: z.string().trim().min(2).max(3000),
@@ -294,19 +424,29 @@ export const SpeakRequestSchema = z.object({
   language: z.enum(["hinglish", "english", "hindi"]).default("hinglish"),
 });
 
+export type TeachApiErrorCode =
+  | "INVALID_REQUEST"
+  | "MISSING_API_KEY"
+  | "RATE_LIMITED"
+  | "AUTH_ERROR"
+  | "INVALID_AI_OUTPUT"
+  | "UPSTREAM_ERROR";
+
 export type TeachApiResponse =
   | { ok: true; source: "gemini"; model: string; lesson: LessonPlan }
-  | {
-      ok: false;
-      error:
-        | "INVALID_REQUEST"
-        | "MISSING_API_KEY"
-        | "RATE_LIMITED"
-        | "AUTH_ERROR"
-        | "INVALID_AI_OUTPUT"
-        | "UPSTREAM_ERROR";
-      message: string;
-    };
+  | { ok: false; error: TeachApiErrorCode; message: string };
+
+export type TeachRoadmapApiResponse =
+  | { ok: true; source: "gemini"; stage: "roadmap"; model: string; roadmap: LessonRoadmap }
+  | { ok: false; error: TeachApiErrorCode; message: string };
+
+export type TeachStepApiResponse =
+  | { ok: true; source: "gemini"; stage: "step"; model: string; step: LessonStep }
+  | { ok: false; error: TeachApiErrorCode; message: string };
+
+export type TeachWrapupApiResponse =
+  | { ok: true; source: "gemini"; stage: "wrapup"; model: string; wrapup: LessonWrapup }
+  | { ok: false; error: TeachApiErrorCode; message: string };
 
 export type DiagramApiResponse =
   | { ok: true; model: string; mimeType: string; imageDataUrl: string }

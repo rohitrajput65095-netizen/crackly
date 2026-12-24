@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   ChevronDown,
@@ -17,6 +17,56 @@ import { cn } from "@/lib/utils";
 export interface DiagramLabelItem {
   name: string;
   role: string;
+}
+
+const pencilSketchCache = new Map<string, string>();
+const MAX_SKETCH_CACHE = 40;
+
+function normalizeFocusText(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function findMatchingLabel(
+  labels: DiagramLabelItem[],
+  activeFocus?: string | null
+): DiagramLabelItem | null {
+  if (!activeFocus || labels.length === 0) return null;
+  const focusNorm = normalizeFocusText(activeFocus);
+  if (!focusNorm) return null;
+
+  // 1. Exact normalized match
+  const exact = labels.find((l) => normalizeFocusText(l.name) === focusNorm);
+  if (exact) return exact;
+
+  // 2. Substring match
+  const partial = labels.find((l) => {
+    const labelNorm = normalizeFocusText(l.name);
+    return (
+      labelNorm.length > 0 &&
+      (labelNorm.includes(focusNorm) || focusNorm.includes(labelNorm))
+    );
+  });
+  if (partial) return partial;
+
+  // 3. Token overlap match (handles slight wording differences from AI steps)
+  const focusTokens = focusNorm.split(" ").filter((t) => t.length >= 3);
+  if (focusTokens.length === 0) return null;
+
+  let best: DiagramLabelItem | null = null;
+  let bestScore = 0;
+  for (const label of labels) {
+    const labelNorm = normalizeFocusText(label.name);
+    const score = focusTokens.filter((t) => labelNorm.includes(t)).length;
+    if (score > bestScore) {
+      bestScore = score;
+      best = label;
+    }
+  }
+  return bestScore > 0 ? best : null;
 }
 
 // Clean Pencil-Outline Converter (removes heavy color fills, preserves crisp outlines & labels)
@@ -120,22 +170,46 @@ export function DiagramStage({
   className?: string;
 }) {
   const [viewMode, setViewMode] = useState<"pencil" | "color">("pencil");
-  const [sketchUrl, setSketchUrl] = useState<string | null>(null);
+  const [sketchUrl, setSketchUrl] = useState<string | null>(() =>
+    imageUrl ? (pencilSketchCache.get(imageUrl) ?? null) : null
+  );
   const [sketching, setSketching] = useState(false);
   const [labelsOpen, setLabelsOpen] = useState(true);
   const [expandedLabel, setExpandedLabel] = useState<string | null>(
     activeFocus ?? labels[0]?.name ?? null
   );
 
+  const labelsListRef = useRef<HTMLDivElement | null>(null);
+  const itemRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+
+  const matchedFocusLabel = useMemo(
+    () => findMatchingLabel(labels, activeFocus),
+    [labels, activeFocus]
+  );
+
   useEffect(() => {
     if (!imageUrl) {
       setSketchUrl(null);
+      setSketching(false);
       return;
     }
+
+    const cached = pencilSketchCache.get(imageUrl);
+    if (cached) {
+      setSketchUrl(cached);
+      setSketching(false);
+      return;
+    }
+
     let cancelled = false;
     setSketching(true);
     convertImageToNotebookPencil(imageUrl)
       .then((converted) => {
+        if (pencilSketchCache.size >= MAX_SKETCH_CACHE) {
+          const oldest = pencilSketchCache.keys().next().value;
+          if (oldest) pencilSketchCache.delete(oldest);
+        }
+        pencilSketchCache.set(imageUrl, converted);
         if (!cancelled) {
           setSketchUrl(converted);
           setSketching(false);
@@ -147,31 +221,31 @@ export function DiagramStage({
           setSketching(false);
         }
       });
+
     return () => {
       cancelled = true;
     };
   }, [imageUrl]);
 
-  // Auto-expand the exact part the teacher is currently explaining
+  // Auto-expand and softly scroll ONLY the Key Parts list to the active teacher focus
   useEffect(() => {
-    if (activeFocus) {
-      const match = labels.find(
-        (l) =>
-          l.name.toLowerCase() === activeFocus.toLowerCase() ||
-          l.name.toLowerCase().includes(activeFocus.toLowerCase()) ||
-          activeFocus.toLowerCase().includes(l.name.toLowerCase())
-      );
-      if (match) {
-        setExpandedLabel(match.name);
-        return;
+    if (matchedFocusLabel) {
+      setExpandedLabel(matchedFocusLabel.name);
+      const listEl = labelsListRef.current;
+      const itemEl = itemRefs.current[matchedFocusLabel.name];
+      if (labelsOpen && listEl && itemEl) {
+        const targetTop = Math.max(0, itemEl.offsetTop - 8);
+        listEl.scrollTo({ top: targetTop, behavior: "smooth" });
       }
+      return;
     }
+
     if (labels.length > 0) {
       setExpandedLabel((prev) =>
         prev && labels.some((l) => l.name === prev) ? prev : labels[0].name
       );
     }
-  }, [activeFocus, labels]);
+  }, [matchedFocusLabel, labels, labelsOpen]);
 
   const displayedImageUrl =
     viewMode === "pencil" && sketchUrl ? sketchUrl : imageUrl;
@@ -190,6 +264,8 @@ export function DiagramStage({
     document.body.removeChild(link);
   };
 
+  const activeFocusLabelText = matchedFocusLabel?.name ?? activeFocus ?? null;
+
   return (
     <section
       className={cn(
@@ -197,8 +273,8 @@ export function DiagramStage({
         className
       )}
     >
-      {/* Minimal Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-paper-line/80 px-4 py-2.5">
+      {/* Minimal Responsive Header */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-paper-line/80 px-3.5 py-2.5 sm:px-4">
         <h2 className="min-w-0 flex-1 truncate text-xs font-extrabold text-ink">
           {title}
         </h2>
@@ -279,12 +355,22 @@ export function DiagramStage({
           </div>
         ) : displayedImageUrl ? (
           <>
-            {activeFocus && (
-              <div className="mb-2 inline-flex items-center gap-1.5 self-start rounded-full bg-highlight/80 px-2.5 py-0.5 text-[11px] font-extrabold text-ink">
-                <span className="h-1.5 w-1.5 rounded-full bg-amber-600" />
-                Focus: {activeFocus}
+            {activeFocusLabelText && (
+              <div className="mb-2.5 flex w-full flex-col gap-0.5 rounded-2xl border border-amber-300 bg-amber-50/90 px-3 py-2 text-left">
+                <div className="flex items-center gap-1.5 text-[11px] font-extrabold text-amber-950">
+                  <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-amber-600" />
+                  <span className="truncate">
+                    Active Part: {activeFocusLabelText}
+                  </span>
+                </div>
+                {matchedFocusLabel?.role && (
+                  <p className="pl-3.5 text-[11.5px] leading-snug text-amber-900/90">
+                    <MathText text={matchedFocusLabel.role} />
+                  </p>
+                )}
               </div>
             )}
+
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src={displayedImageUrl}
@@ -297,6 +383,7 @@ export function DiagramStage({
                   "grayscale contrast-125 brightness-110"
               )}
             />
+
             {viewMode === "pencil" && sketching && (
               <span className="mt-1.5 text-[10px] font-medium text-ink-muted">
                 Preparing pencil outline...
@@ -320,7 +407,7 @@ export function DiagramStage({
         )}
       </div>
 
-      {/* Single Clean Numbered Accordion (Zero Duplication!) */}
+      {/* Single Clean Numbered Accordion */}
       {labels.length > 0 && (
         <div className="border-t border-paper-line/80 bg-white">
           <button
@@ -337,19 +424,20 @@ export function DiagramStage({
           </button>
 
           {labelsOpen && (
-            <div className="max-h-56 divide-y divide-paper-line/60 overflow-y-auto border-t border-paper-line/60">
+            <div
+              ref={labelsListRef}
+              className="relative max-h-56 divide-y divide-paper-line/60 overflow-y-auto border-t border-paper-line/60"
+            >
               {labels.map((item, idx) => {
                 const isExpanded = item.name === expandedLabel;
-                const isStepFocus =
-                  Boolean(activeFocus) &&
-                  (item.name.toLowerCase() === activeFocus?.toLowerCase() ||
-                    item.name
-                      .toLowerCase()
-                      .includes((activeFocus ?? "").toLowerCase()));
+                const isStepFocus = matchedFocusLabel?.name === item.name;
 
                 return (
                   <button
                     key={`${item.name}-${idx}`}
+                    ref={(el) => {
+                      itemRefs.current[item.name] = el;
+                    }}
                     type="button"
                     onClick={() =>
                       setExpandedLabel((prev) =>
@@ -358,25 +446,31 @@ export function DiagramStage({
                     }
                     className={cn(
                       "block w-full px-4 py-2 text-left transition",
-                      isExpanded ? "bg-highlight/25" : "hover:bg-paper/70"
+                      isStepFocus
+                        ? "border-l-4 border-l-amber-500 bg-amber-50/70"
+                        : isExpanded
+                          ? "bg-highlight/25"
+                          : "hover:bg-paper/70"
                     )}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="flex items-center gap-2 text-xs font-bold text-ink">
+                      <span className="flex min-w-0 items-center gap-2 text-xs font-bold text-ink">
                         <span
                           className={cn(
-                            "inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[9.5px] font-black",
-                            isStepFocus || isExpanded
-                              ? "bg-ink text-paper"
-                              : "bg-paper-line/80 text-ink-muted"
+                            "inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full px-1 text-[9.5px] font-black",
+                            isStepFocus
+                              ? "bg-amber-600 text-white"
+                              : isExpanded
+                                ? "bg-ink text-paper"
+                                : "bg-paper-line/80 text-ink-muted"
                           )}
                         >
                           {idx + 1}
                         </span>
-                        <span>{item.name}</span>
+                        <span className="truncate">{item.name}</span>
                       </span>
                       {isStepFocus && (
-                        <span className="rounded-full bg-highlight px-1.5 py-0.5 text-[9px] font-extrabold text-ink">
+                        <span className="shrink-0 rounded-full bg-amber-200 px-2 py-0.5 text-[9.5px] font-extrabold text-amber-950">
                           Active
                         </span>
                       )}

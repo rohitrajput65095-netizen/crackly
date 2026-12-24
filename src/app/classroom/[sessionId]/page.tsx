@@ -1,51 +1,61 @@
 ﻿"use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
+import { AuthButton } from "@/components/auth/AuthButton";
 import {
   ArrowLeft,
-  ArrowRight,
-  Calculator,
+  BookOpen,
+  CalendarClock,
   Camera,
-  CheckCircle2,
+  Check,
   ChevronDown,
-  ChevronLeft,
   ChevronUp,
+  Clock,
   Download,
-  Eye,
+  ExternalLink,
   FastForward,
+  Flag,
+  Globe,
   HelpCircle,
   History,
-  Layers,
+  LayoutGrid,
   Lightbulb,
   Loader2,
+  Maximize2,
   MessageCircleQuestion,
   Mic,
-  NotebookPen,
+  Minimize2,
   Pause,
   Play,
   Plus,
   RefreshCw,
   Send,
-  ShieldCheck,
+  SkipBack,
+  SkipForward,
   Sparkles,
   Square,
   Star,
-  Trophy,
   Volume2,
   VolumeX,
   X,
-  XCircle,
 } from "lucide-react";
 import { TeacherAvatar } from "@/components/avatar/TeacherAvatar";
 import { CracklyLogo } from "@/components/branding/CracklyLogo";
-import { DiagramStage } from "@/components/classroom/DiagramStage";
+import {
+  BeatStreamBoard,
+  getStepBeats,
+  LivePlanningCard,
+  type ClassroomViewMode,
+  type PlanningPhase,
+} from "@/components/classroom/BeatStreamBoard";
+import { FlashcardsModal } from "@/components/classroom/FlashcardsModal";
+import { HeaderMenu } from "@/components/classroom/HeaderMenu";
 import { HistoryDrawer } from "@/components/classroom/HistoryDrawer";
+import { MistakeNotebookModal } from "@/components/classroom/MistakeNotebookModal";
 import {
   buildPlainTextNotes,
-  ExamPriorityBadge,
-  inferStepPriorityTag,
   NotesDrawer,
   type LessonRecordItem,
   type NotesTab,
@@ -57,14 +67,15 @@ import {
   type KeywordExplanationState,
 } from "@/components/classroom/StepSmartTools";
 import { SyllabusBanner } from "@/components/classroom/SyllabusBanner";
-import { MathBlock, MathText } from "@/components/math/MathText";
+import { TimetableModal } from "@/components/classroom/TimetableModal";
+import { MathText } from "@/components/math/MathText";
+import { PricingModal } from "@/components/monetization/PricingModal";
 import {
   PhotoScanModal,
   type ScanConfirmPayload,
 } from "@/components/scanner/PhotoScanModal";
-import { VisualStage } from "@/components/visuals/VisualStage";
-import { CLASS_BANDS } from "@/data/curriculum";
 import { SUBJECT_DEMOS } from "@/data/demoLessons";
+import { normalizeNcertSubject } from "@/data/ncertChapters";
 import { getClassAwareQuickTopics } from "@/data/syllabus";
 import { TEACHERS } from "@/data/teachers";
 import { useVoiceInput } from "@/hooks/useVoiceInput";
@@ -77,6 +88,20 @@ import {
   type SavedLessonRecord,
   type StepDoubtItem,
 } from "@/lib/lessonHistoryDb";
+import {
+  clearMistakesForClass,
+  loadMistakes,
+  recordMistake,
+  removeMistake,
+  type MistakeEntry,
+} from "@/lib/mistakeNotebookDb";
+import {
+  QUOTA_UPDATED_EVENT,
+  consumeDailyDoubt,
+  getDailyQuotaState,
+  type DailyQuotaState,
+} from "@/lib/plans";
+import { getTodayTimetableProgress } from "@/lib/timetableDb";
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/store/useAppStore";
 import type { LanguageMode, TeacherId } from "@/types/curriculum";
@@ -84,25 +109,56 @@ import type {
   DiagramApiResponse,
   DoubtApiResponse,
   LessonPlan,
+  LessonRoadmap,
+  LessonStep,
+  LessonWrapup,
   TeachApiResponse,
+  TeachRoadmapApiResponse,
+  TeachStepApiResponse,
+  TeachWrapupApiResponse,
 } from "@/types/lesson";
 
 const SPEED_OPTIONS = [0.9, 1, 1.15] as const;
-const LANGUAGE_OPTIONS: { id: LanguageMode; label: string }[] = [
-  { id: "hinglish", label: "Hinglish" },
-  { id: "english", label: "English" },
-  { id: "hindi", label: "हिंदी" },
-];
+const STEP_BREATH_SECONDS = 4;
+const BEAT_GAP_MS = 450;
+
+interface WebSearchSource {
+  title: string;
+  url: string;
+  domain: string;
+}
+
+interface WebSearchResultState {
+  query: string;
+  answer: string;
+  sources: WebSearchSource[];
+  searchQueries: string[];
+  model: string;
+  searchedAt: number;
+}
 
 const UI_COPY: Record<LanguageMode, Record<string, string>> = {
   english: {
     historyBtn: "History",
-    notesBtn: "Notes & PDF",
+    notesBtn: "Notes",
+    mistakeBtn: "Mistakes",
     practiceTestBtn: "Timed Test",
+    timetableBtn: "Timetable",
     newTopicBtn: "New",
-    scanPhotoBtn: "Scan Photo",
+    scanPhotoBtn: "Photo Scan",
     micBtn: "Speak topic or doubt",
+    webToggleBtn: "Live Web Search",
+    webSearchAction: "Search Web",
+    webSearching: "Searching live web...",
+    webBadge: "LIVE WEB ANSWER",
+    webSources: "Verified Sources",
+    webConvertLesson: "Teach as Full Lesson",
+    webPlaceholder: "Search latest CBSE/NCERT updates, exam dates, or live facts...",
     listeningPlaceholder: "Listening...",
+    aiDisclaimer:
+      "Crackly is AI and can make mistakes. Verify important answers with NCERT.",
+    webDisclaimer:
+      "Crackly is an AI tutor and can make mistakes. Please verify important formulas, final answers, and exam updates with your NCERT textbook or official portals (cbse.gov.in, ncert.nic.in, nta.ac.in).",
     notebookTitle: "Revision Notes",
     tabNotes: "Full Notes",
     tabExam: "Exam Prep",
@@ -117,61 +173,54 @@ const UI_COPY: Record<LanguageMode, Record<string, string>> = {
     pinnedToast: "Pinned to Starred History.",
     unpinnedToast: "Removed from Starred.",
     deletedToast: "Removed from history.",
-    clearedToast: "Cleared unstarred history for this class.",
+    clearedToast: "Cleared unstarred history for this subject.",
     heroTitle: "Ask a concept, diagram, or numerical",
     recentHeading: "Recent History",
-    loadingTitle: "Preparing your lesson...",
+    loadingTitle: "Preparing your step-by-step lesson...",
     cancel: "Cancel",
     errorTitle: "Couldn't load lesson",
     loadFailFallback: "Something went wrong. Please try again.",
     serverConnError: "Could not reach server. Make sure dev server is running.",
-    inputPlaceholder: "Ask a topic, diagram, or paste a question...",
-    doubtPlaceholder: "Ask a doubt on this step...",
+    inputPlaceholder: "Type or ask a topic, diagram, or question...",
+    doubtPlaceholder: "Ask about this lesson or type a new topic...",
     teachBtn: "Teach",
-    askDoubtBtn: "Ask Doubt",
+    askDoubtBtn: "Ask",
     modeStepDoubt: "Ask on Step",
     modeNewTopic: "New Topic",
     tapKeywordHint: "Tap any term",
     stepDoubtsHeading: "Your Doubts on This Step",
     doubtFail: "Could not answer doubt. Please try again.",
     retryBtn: "Try Again",
-    hearStep: "Listen",
-    stopVoice: "Stop",
+    hearStep: "Play",
+    stopVoice: "Pause",
     loadingVoice: "Loading...",
-    tapToHear: "Tap to Listen",
+    tapToHear: "Tap to Play",
+    speakingNow: "Speaking",
+    readyToSpeak: "Ready",
     voiceOn: "Voice On",
     voiceOff: "Muted",
-    autoOn: "Auto-Flow",
+    autoOn: "Auto",
     autoOff: "Manual",
-    deepDetailOn: "Deep Detail On",
-    deepDetailOff: "Deep Detail",
-    givenTitle: "Given Data",
+    nextInPrefix: "Next step in",
+    recapInPrefix: "Check & Recap in",
+    skipNowBtn: "Skip",
+    stayHereBtn: "Stay",
+    focusBtn: "Focus",
+    overviewBtn: "Overview",
+    finishLessonBtn: "Finish",
+    givenTitle: "GIVEN VALUES",
     intuitionTitle: "Big Picture",
-    watchOutLabel: "Quick Tip",
+    watchOutLabel: "Topper's Tip",
     takeawayLabel: "Key Takeaway",
     simplerBtn: "Explain simpler",
     simplerLabel: "Simple Analogy",
     howHappened: "See micro-steps",
     hideBreakdown: "Hide micro-steps",
     whyLabel: "Why This Matters",
-    nextBoardLine: "Write Next Step",
-    showAllSteps: "Show All Steps",
-    stepByStep: "Step-by-Step",
-    problemBadge: "WHITEBOARD SOLVER",
-    finalAnsBadge: "Verified Final Answer",
-    verificationLabel: "Verification",
-    practiceSimilar: "Practice Similar",
-    backToBoard: "Back to Board",
+    toQuizBtn: "Check & Recap",
+    finalAnsBadge: "VERIFIED FINAL ANSWER",
     reExplainZero: "Re-teach this step from zero",
-    backBtn: "Back",
-    nextStepBtn: "Next Step",
-    toExampleBtn: "Solved Example",
-    toQuizBtn: "Quick Quiz",
-    nextQBtn: "Next Question",
-    finishBtn: "Finish & Open Notes",
     diagramFail: "Could not load diagram.",
-    showCaption: "Transcript",
-    hideCaption: "Hide transcript",
     correctPrefix: "Spot on! ",
     wrongPrefix: "Not quite — ",
     answerLabel: "Final Answer: ",
@@ -182,16 +231,29 @@ const UI_COPY: Record<LanguageMode, Record<string, string>> = {
     boardTipLabel: "Full-Marks Exam Tip",
     conceptNotesLabel: "Detailed Step Notes",
     exampleTag: "Solved Example",
-    quizTag: "Quick Check",
+    quizTag: "Check Question",
   },
   hinglish: {
     historyBtn: "History",
-    notesBtn: "Notes & PDF",
+    notesBtn: "Notes",
+    mistakeBtn: "Mistakes",
     practiceTestBtn: "Timed Test",
+    timetableBtn: "Timetable",
     newTopicBtn: "New",
     scanPhotoBtn: "Photo Scan",
     micBtn: "Bolkar poochho",
+    webToggleBtn: "Live Web Search",
+    webSearchAction: "Web Search",
+    webSearching: "Live internet par search ho raha hai...",
+    webBadge: "LIVE WEB ANSWER",
+    webSources: "Verified Sources",
+    webConvertLesson: "Full Lesson Me Padhao",
+    webPlaceholder: "Latest CBSE/NCERT updates, exam dates ya live info search karo...",
     listeningPlaceholder: "Sun raha hoon...",
+    aiDisclaimer:
+      "Crackly AI hai aur isse galti ho sakti hai. Zaroori answers NCERT se verify karein.",
+    webDisclaimer:
+      "Crackly ek AI tutor hai aur isse galtiyan ho sakti hain. Important formulas, final answers aur exam updates apni NCERT textbook ya official websites (cbse.gov.in, ncert.nic.in, nta.ac.in) se zaroor check karein.",
     notebookTitle: "Revision Notes",
     tabNotes: "Full Notes",
     tabExam: "Exam Prep",
@@ -206,63 +268,56 @@ const UI_COPY: Record<LanguageMode, Record<string, string>> = {
     pinnedToast: "Starred history me pin ho gaya!",
     unpinnedToast: "Star hata diya.",
     deletedToast: "History se delete ho gaya.",
-    clearedToast: "Is class ki unstarred history saaf ho gayi.",
+    clearedToast: "Is subject ki unstarred history saaf ho gayi.",
     heroTitle: "Concept samjho, diagram dekho ya question solve karo",
     recentHeading: "Recent History",
-    loadingTitle: "Lesson taiyaar ho raha hai...",
+    loadingTitle: "Step-by-step lesson taiyaar ho raha hai...",
     cancel: "Cancel",
     errorTitle: "Load nahi ho paaya",
     loadFailFallback: "Kuch gadbad ho gayi. Ek baar dubara try karo.",
     serverConnError: "Server se connection fail hua. Dev server check karo.",
     inputPlaceholder: "Topic likho ya question paste karo...",
-    doubtPlaceholder: "Is step par apna doubt poochho...",
+    doubtPlaceholder: "Is lesson par doubt poochho ya naya topic likho...",
     teachBtn: "Padhao",
-    askDoubtBtn: "Poochho",
+    askDoubtBtn: "Ask",
     modeStepDoubt: "Is Step Par Doubt",
     modeNewTopic: "Naya Topic",
     tapKeywordHint: "Term par tap karo",
     stepDoubtsHeading: "Is Step Par Tumhare Doubts",
     doubtFail: "Doubt ka jawab load nahi ho paaya. Dubara try karo.",
     retryBtn: "Dubara Try Karo",
-    hearStep: "Suno",
-    stopVoice: "Roko",
+    hearStep: "Play",
+    stopVoice: "Pause",
     loadingVoice: "Loading...",
-    tapToHear: "Sunne ke liye tap karo",
+    tapToHear: "Tap to Play",
+    speakingNow: "Speaking",
+    readyToSpeak: "Ready",
     voiceOn: "Voice On",
     voiceOff: "Muted",
-    autoOn: "Auto-Flow",
+    autoOn: "Auto",
     autoOff: "Manual",
-    deepDetailOn: "Full Detail On",
-    deepDetailOff: "Full Detail",
-    givenTitle: "Given Data",
+    nextInPrefix: "Agla step",
+    recapInPrefix: "Check & Recap",
+    skipNowBtn: "Skip",
+    stayHereBtn: "Ruko",
+    focusBtn: "Focus",
+    overviewBtn: "Overview",
+    finishLessonBtn: "Finish",
+    givenTitle: "GIVEN VALUES",
     intuitionTitle: "Big Picture",
-    watchOutLabel: "Yaad Rakho",
-    takeawayLabel: "Golden Takeaway",
+    watchOutLabel: "Topper's Tip",
+    takeawayLabel: "Key Takeaway",
     simplerBtn: "Aur easy karo",
     simplerLabel: "Aasaan Bhasha Me",
     howHappened: "Baby steps dekho",
     hideBreakdown: "Baby steps band karo",
     whyLabel: "Kyun Important Hai?",
-    nextBoardLine: "Agla Step Likho",
-    showAllSteps: "Saare Steps",
-    stepByStep: "Ek-Ek Step",
-    problemBadge: "WHITEBOARD SOLVER",
-    finalAnsBadge: "Verified Final Answer",
-    verificationLabel: "Verification Check",
-    practiceSimilar: "Similar Question Try Karo",
-    backToBoard: "Board Par Wapas",
+    toQuizBtn: "Check & Recap",
+    finalAnsBadge: "VERIFIED FINAL ANSWER",
     reExplainZero: "Is step ko zero se fir padhao",
-    backBtn: "Peechhe",
-    nextStepBtn: "Agla Step",
-    toExampleBtn: "Solved Example",
-    toQuizBtn: "Quick Quiz",
-    nextQBtn: "Agla Sawaal",
-    finishBtn: "Notes & PDF Kholo",
     diagramFail: "Diagram load nahi hua.",
-    showCaption: "Transcript",
-    hideCaption: "Hide transcript",
-    correctPrefix: "Sahi jawab! ",
-    wrongPrefix: "Koi baat nahi — ",
+    correctPrefix: "Bilkul sahi! ",
+    wrongPrefix: "Poora sahi nahi — ",
     answerLabel: "Final Answer: ",
     coreDefLabel: "Core Concept / Strategy",
     keyFormulasLabel: "Key Formulas",
@@ -271,16 +326,29 @@ const UI_COPY: Record<LanguageMode, Record<string, string>> = {
     boardTipLabel: "Full-Marks Exam Tip",
     conceptNotesLabel: "Detailed Step Notes",
     exampleTag: "Solved Example",
-    quizTag: "Quick Check",
+    quizTag: "Check Question",
   },
   hindi: {
     historyBtn: "हिस्ट्री",
-    notesBtn: "नोट्स व PDF",
+    notesBtn: "नोट्स",
+    mistakeBtn: "मिस्टेक्स",
     practiceTestBtn: "टेस्ट दें",
+    timetableBtn: "टाइमटेबल",
     newTopicBtn: "नया",
     scanPhotoBtn: "फोटो स्कैन",
     micBtn: "बोलकर पूछें",
+    webToggleBtn: "लाइव वेब सर्च",
+    webSearchAction: "वेब खोजें",
+    webSearching: "इंटरनेट पर ताज़ा जानकारी खोज रहे हैं...",
+    webBadge: "लाइव वेब उत्तर",
+    webSources: "सत्यापित स्रोत",
+    webConvertLesson: "पूरा लेसन पढ़ाएं",
+    webPlaceholder: "ताज़ा CBSE/NCERT अपडेट, परीक्षा तारीख या वेब जानकारी पूछें...",
     listeningPlaceholder: "सुन रहा हूँ...",
+    aiDisclaimer:
+      "Crackly AI है और इससे गलती हो सकती है। ज़रूरी उत्तर NCERT से जांच लें।",
+    webDisclaimer:
+      "Crackly एक AI ट्यूटर है और इससे गलतियाँ हो सकती हैं। ज़रूरी सूत्र, अंतिम उत्तर और परीक्षा अपडेट अपनी NCERT किताब या आधिकारिक वेबसाइट (cbse.gov.in, ncert.nic.in, nta.ac.in) से ज़रूर जांच लें।",
     notebookTitle: "रिवीज़न नोट्स",
     tabNotes: "पूरे नोट्स",
     tabExam: "परीक्षा तैयारी",
@@ -295,16 +363,16 @@ const UI_COPY: Record<LanguageMode, Record<string, string>> = {
     pinnedToast: "स्टार हिस्ट्री में पिन किया गया।",
     unpinnedToast: "स्टार हटाया गया।",
     deletedToast: "हिस्ट्री से हटाया गया।",
-    clearedToast: "इस कक्षा की अन-स्टार हिस्ट्री साफ की गई।",
+    clearedToast: "इस विषय की अन-स्टार हिस्ट्री साफ की गई।",
     heroTitle: "डायग्राम देखें, कॉन्सेप्ट समझें या प्रश्न हल करें",
     recentHeading: "हाल की पढ़ाई",
-    loadingTitle: "लेसन तैयार हो रहा है...",
+    loadingTitle: "स्टेप-बाय-स्टेप लेसन तैयार हो रहा है...",
     cancel: "रद्द करें",
     errorTitle: "लोड नहीं हो पाया",
     loadFailFallback: "कृपया एक बार फिर से कोशिश करें।",
     serverConnError: "सर्वर से संपर्क नहीं हो पाया।",
     inputPlaceholder: "विषय या प्रश्न लिखें...",
-    doubtPlaceholder: "इस स्टेप पर डाउट पूछें...",
+    doubtPlaceholder: "इस लेसन पर डाउट पूछें या नया विषय लिखें...",
     teachBtn: "पढ़ाओ",
     askDoubtBtn: "पूछें",
     modeStepDoubt: "इस स्टेप पर डाउट",
@@ -316,42 +384,35 @@ const UI_COPY: Record<LanguageMode, Record<string, string>> = {
     hearStep: "सुनें",
     stopVoice: "रोकें",
     loadingVoice: "लोड...",
-    tapToHear: "सुनने के लिए टैप करें",
+    tapToHear: "सुनें",
+    speakingNow: "बोल रहे हैं",
+    readyToSpeak: "तैयार",
     voiceOn: "आवाज़ चालू",
     voiceOff: "बंद",
-    autoOn: "ऑटो-फ्लो",
+    autoOn: "ऑटो",
     autoOff: "मैनुअल",
-    deepDetailOn: "विस्तार चालू",
-    deepDetailOff: "पूरा विस्तार",
+    nextInPrefix: "अगला स्टेप",
+    recapInPrefix: "चेक व रीकैप",
+    skipNowBtn: "बढ़ें",
+    stayHereBtn: "रुकें",
+    focusBtn: "फोकस",
+    overviewBtn: "ओवरव्यू",
+    finishLessonBtn: "समाप्त",
     givenTitle: "दिए गए मान",
     intuitionTitle: "मुख्य सिद्धांत",
-    watchOutLabel: "ध्यान दें",
-    takeawayLabel: "मुख्य निष्कर्ष",
+    watchOutLabel: "टॉपर टिप",
+    takeawayLabel: "मुख्य बिंदु",
     simplerBtn: "और आसान करें",
     simplerLabel: "आसान उदाहरण",
     howHappened: "छोटे स्टेप्स देखें",
     hideBreakdown: "बंद करें",
     whyLabel: "क्यों ज़रूरी है?",
-    nextBoardLine: "अगला स्टेप लिखें",
-    showAllSteps: "सभी स्टेप्स",
-    stepByStep: "एक-एक स्टेप",
-    problemBadge: "व्हाइटबोर्ड सॉल्वर",
+    toQuizBtn: "चेक और रीकैप",
     finalAnsBadge: "सत्यापित अंतिम उत्तर",
-    verificationLabel: "सत्यापन",
-    practiceSimilar: "ऐसा ही प्रश्न हल करें",
-    backToBoard: "बोर्ड पर वापस",
     reExplainZero: "इस स्टेप को शुरुआत से फिर समझाएं",
-    backBtn: "पीछे",
-    nextStepBtn: "अगला स्टेप",
-    toExampleBtn: "हल उदाहरण",
-    toQuizBtn: "क्विक चेक",
-    nextQBtn: "अगला प्रश्न",
-    finishBtn: "नोट्स व PDF खोलें",
     diagramFail: "डायग्राम लोड नहीं हुआ।",
-    showCaption: "ट्रांसक्रिप्ट",
-    hideCaption: "बंद करें",
     correctPrefix: "बिल्कुल सही! ",
-    wrongPrefix: "सही उत्तर: ",
+    wrongPrefix: "पूरा सही नहीं — ",
     answerLabel: "अंतिम उत्तर: ",
     coreDefLabel: "मुख्य सिद्धांत / रणनीति",
     keyFormulasLabel: "प्रमुख सूत्र",
@@ -360,7 +421,7 @@ const UI_COPY: Record<LanguageMode, Record<string, string>> = {
     boardTipLabel: "परीक्षा टिप",
     conceptNotesLabel: "विस्तृत नोट्स",
     exampleTag: "हल उदाहरण",
-    quizTag: "क्विक चेक",
+    quizTag: "चेक प्रश्न",
   },
 };
 
@@ -373,21 +434,231 @@ function normalizeTopicKey(raw: string): string {
   return raw.trim().toLowerCase().replace(/\s+/g, " ");
 }
 
+function subjectsMatch(
+  a: string | null | undefined,
+  b: string | null | undefined
+): boolean {
+  const na = normalizeNcertSubject(a);
+  const nb = normalizeNcertSubject(b);
+  if (!na || na === "general" || !nb || nb === "general") return true;
+  return na === nb;
+}
+
+function looksLikeLiveWebQuery(raw: string): boolean {
+  const text = raw.trim();
+  if (!text) return false;
+  return /\b(latest|current\s+affairs?|today'?s?|aaj\s+ka|2026|2027|2028|date\s*sheet|datesheet|admit\s*card|result\s+date|exam\s+date|deleted\s+syllabus|rationali[sz]ed\s+syllabus|new\s+syllabus|official\s+(?:circular|notice|notification|website)|cbse\s+(?:update|news|sample\s+paper|circular|pattern)|nta\s+(?:update|notice|exam)|jee\s+(?:main|advanced)\s+202[6-8]|neet\s+202[6-8]|cuet\s+202[6-8]|cutoff|cut-off|rank\s+predictor|search\s+(?:online|web|google)|browse\s+web|google\s+karo)\b/i.test(
+    text
+  );
+}
+
+const DOUBT_STOP_WORDS = new Set([
+  "what",
+  "is",
+  "are",
+  "the",
+  "a",
+  "an",
+  "of",
+  "in",
+  "on",
+  "to",
+  "for",
+  "and",
+  "or",
+  "with",
+  "by",
+  "from",
+  "how",
+  "why",
+  "can",
+  "you",
+  "me",
+  "tell",
+  "explain",
+  "teach",
+  "about",
+  "kya",
+  "hai",
+  "hota",
+  "hoti",
+  "kaise",
+  "kyun",
+  "kyu",
+  "batao",
+  "samjhao",
+  "padhao",
+  "mujhe",
+  "muje",
+  "ke",
+  "ka",
+  "ki",
+  "ko",
+  "se",
+  "me",
+  "mein",
+  "par",
+  "pe",
+  "ek",
+  "yeh",
+  "ye",
+  "woh",
+  "wo",
+  "sir",
+  "maam",
+  "mam",
+  "please",
+  "bhai",
+  "all",
+  "sare",
+  "saare",
+  "full",
+  "chapter",
+  "topic",
+  "question",
+  "ncert",
+]);
+
+function looksLikeNewTopicOrQuestion(
+  raw: string,
+  activePlan: LessonPlan | null
+): boolean {
+  const text = raw.trim();
+  if (!text || !activePlan) return false;
+
+  const explicitStepDoubtRe =
+    /\b(this\s+step|is\s+step|iss\s+step|yeh\s+step|ye\s+step|is\s+question|iss\s+question|is\s+sawaal|step\s*\d+|upar|above|pehle\s+wala|last\s+line|previous\s+step|kaise\s+aaya|kaha[n]?\s+se\s+aaya|kyu[n]?\s+(?:kiya|hua|likha|aaya|liya|hota)|why\s+(?:did|is\s+this|are\s+we|do\s+we|not)|how\s+(?:did\s+(?:you|we)|do\s+we\s+get|is\s+this)|samajh\s+n(?:ahi|hi)|nhi\s+samjha|didn'?t\s+understand|explain\s+(?:again|this|more|simpler)|dubara|dobara|phir\s+se|fir\s+se|repeat|aur\s+(?:easy|simple)|short\s+(?:me|trick)|shortcut|iska|iske|isme|yaha[n]?\s+par)\b/i;
+
+  if (explicitStepDoubtRe.test(text)) return false;
+
+  const strongNewQuestionRe =
+    /\\int|\\frac|\\sum|\\lim|\\vec|\\hat|\b(solve\s+(?:the|for|this|using)?|evaluate|simplify|factori[sz]e|find\s+the\s+(?:value|area|shortest|equation|derivative|integral|probability|distance|volume|roots|sum|limit|maximum|minimum)|maximize|minimize|maximise|minimise|subject\s+to|prove\s+that|calculate\s+the|integrate|differentiate|all\s+formulas?|saare?\s+formulas?|sare\s+formulas?|sabhi\s+formulas?|formula\s+(?:sheet|list|chart|table)|named\s+reactions?|all\s+reactions?|draw\s+(?:a|the)?|well[-\s]?label(?:led|ed)?|diagram\s+of|class\s*\d{1,2})\b/i;
+
+  if (strongNewQuestionRe.test(text)) return true;
+
+  const hasMultipleEquations = (text.match(/=/g)?.length ?? 0) >= 2;
+  const isLongWordProblem =
+    text.length >= 75 &&
+    /\d/.test(text) &&
+    /\b(contains|drawn|random|probability|speed|distance|train|boat|ratio|percent|%|radius|height|triangle|circle|parabola|ellipse|matrix|matrices|vector|force|mass|velocity|charge|current|resistance|voltage|molarity|molality|solution|reaction|emf|half[-\s]?life|find|what\s+is\s+the)\b/i.test(
+      text
+    );
+
+  if (hasMultipleEquations || isLongWordProblem) return true;
+
+  const lessonCorpus = [
+    activePlan.title,
+    activePlan.summary,
+    activePlan.problemStatement ?? "",
+    ...activePlan.keyTerms.map((k) => k.term),
+    ...activePlan.steps.map(
+      (s) => `${s.title} ${s.boardHeading} ${s.explanation}`
+    ),
+  ]
+    .join(" ")
+    .toLowerCase();
+
+  const contentWords = text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length >= 3 && !DOUBT_STOP_WORDS.has(w));
+
+  if (contentWords.length === 0) return false;
+  return contentWords.filter((w) => lessonCorpus.includes(w)).length === 0;
+}
+
+function FormattedWebAnswer({ text }: { text: string }) {
+  const lines = text
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  return (
+    <div className="space-y-2.5 text-[15px] leading-relaxed text-slate-800">
+      {lines.map((line, idx) => {
+        const bulletMatch = /^[-*•]\s+(.*)$/.exec(line);
+        if (bulletMatch) {
+          return (
+            <div key={idx} className="flex items-start gap-2.5 pl-1">
+              <span className="mt-2 h-2 w-2 shrink-0 rounded-full bg-blue-600" />
+              <span className="min-w-0 flex-1">
+                <MathText text={bulletMatch[1]} />
+              </span>
+            </div>
+          );
+        }
+
+        const headingMatch = /^#{1,3}\s+(.*)$/.exec(line);
+        if (headingMatch) {
+          return (
+            <h3
+              key={idx}
+              className="pt-1 text-base font-black tracking-tight text-slate-950"
+            >
+              <MathText text={headingMatch[1]} />
+            </h3>
+          );
+        }
+
+        return (
+          <p key={idx}>
+            <MathText text={line} />
+          </p>
+        );
+      })}
+    </div>
+  );
+}
+
+function CompactWaveform({ active }: { active: boolean }) {
+  const bars = [40, 85, 60, 100, 50];
+  return (
+    <div className="flex h-4 items-center gap-[2.5px]" aria-hidden="true">
+      {bars.map((h, i) => (
+        <span
+          key={i}
+          className={cn(
+            "w-[2.5px] rounded-full transition-all duration-300",
+            active ? "animate-voice-bar bg-blue-600" : "bg-slate-300"
+          )}
+          style={{
+            height: active ? `${h}%` : `${Math.round(h * 0.4)}%`,
+            animationDelay: `${i * 0.12}s`,
+          }}
+        />
+      ))}
+    </div>
+  );
+}
+
 export default function ClassroomPage() {
+  const router = useRouter();
   const requestIdRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
+  const webAbortRef = useRef<AbortController | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioCacheRef = useRef<Record<string, string>>({});
+  const audioInFlightRef = useRef<Record<string, Promise<string | null>>>({});
   const audioReqIdRef = useRef(0);
+  const lastSpokenKeyRef = useRef<string | null>(null);
+  const onBeatEndedRef = useRef<() => void>(() => {});
   const autoAdvanceTimerRef = useRef<number | null>(null);
-  const latestStepEndRef = useRef<HTMLDivElement | null>(null);
+  const autoAdvanceIntervalRef = useRef<number | null>(null);
   const promptInputRef = useRef<HTMLTextAreaElement | null>(null);
   const suppressAutoSpeakRef = useRef(false);
   const historyRef = useRef<SavedLessonRecord[]>([]);
+  const roadmapsRef = useRef<Record<string, LessonRoadmap>>({});
+  const stepInFlightRef = useRef<Record<string, Promise<LessonStep | null>>>(
+    {}
+  );
+  const wrapupInFlightRef = useRef<
+    Record<string, Promise<LessonWrapup | null>>
+  >({});
   const keywordReqIdRef = useRef(0);
   const pendingScanHandledRef = useRef(false);
   const pendingDemoHandledRef = useRef(false);
-  const restoredForClassRef = useRef<number | null>(null);
+  const restoredForScopeRef = useRef<string | null>(null);
   const voiceBaseDraftRef = useRef("");
   const askTeacherRef = useRef<
     | ((
@@ -407,38 +678,86 @@ export default function ClassroomPage() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [notesOpen, setNotesOpen] = useState(false);
   const [notesTab, setNotesTab] = useState<NotesTab>("notes");
+  const [askDrawerOpen, setAskDrawerOpen] = useState(false);
+  const [planMenuOpen, setPlanMenuOpen] = useState(false);
+  const [captionExpanded, setCaptionExpanded] = useState(true);
   const [scanOpen, setScanOpen] = useState(false);
   const [testOpen, setTestOpen] = useState(false);
+  const [flashcardsOpen, setFlashcardsOpen] = useState(false);
+  const [mistakesOpen, setMistakesOpen] = useState(false);
+  const [mistakes, setMistakes] = useState<MistakeEntry[]>([]);
+  const [timetableOpen, setTimetableOpen] = useState(false);
+  const [timetableProgress, setTimetableProgress] = useState({
+    total: 0,
+    done: 0,
+  });
   const [zoomOpen, setZoomOpen] = useState(false);
+  const [pricingOpen, setPricingOpen] = useState(false);
+  const [pricingReason, setPricingReason] = useState<
+    "limit" | "feature" | "upgrade"
+  >("upgrade");
+  const [pricingFeatureLabel, setPricingFeatureLabel] = useState<
+    string | undefined
+  >(undefined);
+  const [quota, setQuota] = useState<DailyQuotaState>(() =>
+    getDailyQuotaState()
+  );
   const [dismissedSyllabusId, setDismissedSyllabusId] = useState<string | null>(
     null
   );
 
   const [draftTopic, setDraftTopic] = useState("");
   const [inputMode, setInputMode] = useState<"doubt" | "new">("new");
+  const [manualModeLock, setManualModeLock] = useState(false);
+  const [webSearchMode, setWebSearchMode] = useState(false);
+  const [webSearching, setWebSearching] = useState(false);
+  const [webResult, setWebResult] = useState<WebSearchResultState | null>(null);
   const [doubtLoadingQ, setDoubtLoadingQ] = useState<string | null>(null);
   const [activeKeyword, setActiveKeyword] =
     useState<KeywordExplanationState | null>(null);
 
+  // 2-Stage Planning & Streaming State
   const [loading, setLoading] = useState(false);
+  const [planningPhase, setPlanningPhase] = useState<PlanningPhase>("idle");
+  const [planningTopic, setPlanningTopic] = useState("");
+  const [planningRoadmap, setPlanningRoadmap] = useState<LessonRoadmap | null>(
+    null
+  );
+  const [roadmapsById, setRoadmapsById] = useState<
+    Record<string, LessonRoadmap>
+  >({});
+  const [loadingStepNumber, setLoadingStepNumber] = useState<number | null>(
+    null
+  );
+  const [wrapupLoading, setWrapupLoading] = useState(false);
   const [lastAttemptTopic, setLastAttemptTopic] = useState("");
   const [elapsedSec, setElapsedSec] = useState(0);
   const [errorInfo, setErrorInfo] = useState<string | null>(null);
 
+  // Beat-by-Beat Classroom Stream State
   const [history, setHistory] = useState<SavedLessonRecord[]>([]);
   const [activeRecordId, setActiveRecordId] = useState<string | null>(null);
-  const [stageIndex, setStageIndex] = useState(0);
-  const [revealedCount, setRevealedCount] = useState(1);
-  const [problemQuizOpen, setProblemQuizOpen] = useState(false);
+  const [viewMode, setViewMode] = useState<ClassroomViewMode>("board");
+  const [activeStepIndex, setActiveStepIndex] = useState(0);
+  const [unlockedStepCount, setUnlockedStepCount] = useState(1);
+  const [activeBeatIndex, setActiveBeatIndex] = useState(0);
+  const [revealedBeatCount, setRevealedBeatCount] = useState(1);
+  const [wrapupUnlocked, setWrapupUnlocked] = useState(false);
+  const [lessonFinished, setLessonFinished] = useState(false);
+
   const [deepDetailMode, setDeepDetailMode] = useState(false);
   const [expandedBreakdowns, setExpandedBreakdowns] = useState<
     Record<number, boolean>
   >({});
   const [showSimpler, setShowSimpler] = useState(false);
-  const [showCaption, setShowCaption] = useState(false);
 
+  // Voice & Flow Control State
   const [voiceOn, setVoiceOn] = useState(true);
   const [autoAdvance, setAutoAdvance] = useState(true);
+  const [nextCountdown, setNextCountdown] = useState<{
+    seconds: number;
+    target: "step" | "wrapup";
+  } | null>(null);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
   const [voiceLoading, setVoiceLoading] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
@@ -449,7 +768,6 @@ export default function ClassroomPage() {
 
   const {
     selectedClass,
-    selectedStream,
     selectedSubject,
     teacherId,
     language,
@@ -464,9 +782,22 @@ export default function ClassroomPage() {
     historyRef.current = history;
   }, [history]);
 
-  useEffect(() => setMounted(true), []);
+  useEffect(() => {
+    roadmapsRef.current = roadmapsById;
+  }, [roadmapsById]);
 
-  // Load saved lessons from IndexedDB once
+  useEffect(() => {
+    setMounted(true);
+    const syncQuota = () => setQuota(getDailyQuotaState());
+    syncQuota();
+    window.addEventListener(QUOTA_UPDATED_EVENT, syncQuota);
+    window.addEventListener("storage", syncQuota);
+    return () => {
+      window.removeEventListener(QUOTA_UPDATED_EVENT, syncQuota);
+      window.removeEventListener("storage", syncQuota);
+    };
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     void loadAllSavedLessons().then((saved) => {
@@ -481,77 +812,68 @@ export default function ClassroomPage() {
   }, []);
 
   useEffect(() => {
-    if (!loading) {
+    if (!loading && !webSearching) {
       setElapsedSec(0);
       return;
     }
     const id = window.setInterval(() => setElapsedSec((p) => p + 1), 1000);
     return () => window.clearInterval(id);
-  }, [loading]);
+  }, [loading, webSearching]);
 
   const activeLang: LanguageMode = mounted ? language : "hinglish";
   const ui = UI_COPY[activeLang];
-  const displayClass = mounted ? selectedClass : null;
   const activeClass = mounted ? (selectedClass ?? 10) : 10;
-  const displayStream = mounted ? selectedStream : null;
   const displaySubject = mounted ? selectedSubject : null;
 
-  // Strictly isolate history & active lesson to the currently selected class
+  const activeScopeKey = `${activeClass}::${normalizeNcertSubject(displaySubject)}`;
+
   const classHistory = useMemo(
-    () => history.filter((item) => item.plan.classLevel === activeClass),
-    [history, activeClass]
+    () =>
+      history.filter(
+        (item) =>
+          item.plan.classLevel === activeClass &&
+          subjectsMatch(item.plan.subject, displaySubject)
+      ),
+    [history, activeClass, displaySubject]
   );
 
-  // Restore last active lesson ONLY if it belongs to the currently selected class
   useEffect(() => {
-    if (!historyReady || !mounted) return;
-    if (restoredForClassRef.current === activeClass) return;
-    restoredForClassRef.current = activeClass;
-
-    const hasPendingHandoff =
-      typeof window !== "undefined" &&
-      (Boolean(window.sessionStorage.getItem("crackly:pending_scan_topic")) ||
-        Boolean(window.sessionStorage.getItem("crackly:pending_demo_id")));
-
-    if (hasPendingHandoff) return;
-
-    const lastId = getLastActiveLessonId();
-    const target = lastId
-      ? historyRef.current.find(
-          (r) => r.id === lastId && r.plan.classLevel === activeClass
-        )
-      : null;
-
-    if (target) {
-      suppressAutoSpeakRef.current = true;
-      setActiveRecordId(target.id);
-      setStageIndex(target.lastStageIndex ?? 0);
-      setRevealedCount(target.lastRevealedCount ?? 1);
-      setQuizAnswers(target.quizAnswers ?? {});
-      setLanguage(target.language);
-      setInputMode("doubt");
-    } else {
-      setActiveRecordId(null);
-      setStageIndex(0);
-      setRevealedCount(1);
-      setQuizAnswers({});
-      setProblemQuizOpen(false);
-      setInputMode("new");
-    }
-  }, [historyReady, mounted, activeClass, setLanguage]);
+    if (!mounted) return;
+    setMistakes(loadMistakes(activeClass));
+    setTimetableProgress(getTodayTimetableProgress(activeClass));
+  }, [mounted, activeClass]);
 
   const teacher = TEACHERS.find((t) => t.id === teacherId) ?? TEACHERS[0];
-  const streamInfo = CLASS_BANDS.find(
-    (b) => b.id === "class-11-12"
-  )?.streams?.find((s) => s.id === displayStream);
   const suggestions = getClassAwareQuickTopics(
     activeClass,
     displaySubject ?? "General"
   );
+
   const activeRecord =
-    classHistory.find((item) => item.id === activeRecordId) ?? null;
+    history.find((item) => item.id === activeRecordId) ?? null;
   const activePlan = activeRecord?.plan ?? null;
-  const isProblemMode = activePlan?.mode === "problem";
+  const activeRoadmap = activeRecordId
+    ? (roadmapsById[activeRecordId] ?? null)
+    : null;
+
+  const totalPlannedSteps = useMemo(() => {
+    if (!activePlan) return 0;
+    return Math.max(activePlan.steps.length, activeRoadmap?.steps.length ?? 0);
+  }, [activePlan, activeRoadmap]);
+
+  const activeSpokenStep = useMemo(() => {
+    if (!activePlan || wrapupUnlocked) return null;
+    return activePlan.steps[activeStepIndex] ?? activePlan.steps[0] ?? null;
+  }, [activePlan, activeStepIndex, wrapupUnlocked]);
+
+  const activeStepBeats = useMemo(() => {
+    if (!activeSpokenStep || !activeRecord) return [];
+    return getStepBeats(activeSpokenStep, activeRecord.language);
+  }, [activeSpokenStep, activeRecord]);
+
+  const activeBeat = activeStepBeats[activeBeatIndex] ?? null;
+  const activeBeatId = activeBeat?.beatId ?? null;
+  const activeRecordLang = activeRecord?.language ?? activeLang;
 
   const practiceKeyConcepts = useMemo(() => {
     if (!activePlan) return [];
@@ -564,126 +886,73 @@ export default function ClassroomPage() {
     return Array.from(new Set(items)).slice(0, 10);
   }, [activePlan]);
 
-  const stepCount = activePlan?.steps.length ?? 0;
-  const hasWorked = Boolean(activePlan?.workedExample) && !isProblemMode;
-  const quizCount = activePlan?.quickChecks.length ?? 0;
-  const totalConceptStages = stepCount + (hasWorked ? 1 : 0) + quizCount;
+  const estimatedDurationLabel = useMemo(() => {
+    if (activeRoadmap?.estimatedMinutes) {
+      const m = activeRoadmap.estimatedMinutes;
+      return `~${Number.isInteger(m) ? m : m.toFixed(1)} min`;
+    }
+    if (activePlan?.estimatedMinutes) {
+      const m = activePlan.estimatedMinutes;
+      return `~${Number.isInteger(m) ? m : m.toFixed(1)} min`;
+    }
+    if (!activePlan || activePlan.steps.length === 0) return null;
+    const totalWords = activePlan.steps.reduce((sum, s) => {
+      const spoken =
+        activeRecordLang === "hinglish" ? s.voiceScript || s.speech : s.speech;
+      return sum + spoken.trim().split(/\s+/).filter(Boolean).length;
+    }, 0);
+    const estMin = Math.max(1.5, Math.min(8, totalWords / 135));
+    const rounded = Math.round(estMin * 2) / 2;
+    return `~${Number.isInteger(rounded) ? rounded : rounded.toFixed(1)} min`;
+  }, [activeRoadmap, activePlan, activeRecordLang]);
 
-  const isConceptStepStage =
-    !isProblemMode && activePlan !== null && stageIndex < stepCount;
-  const isWorkedStage =
-    !isProblemMode &&
-    activePlan !== null &&
-    hasWorked &&
-    stageIndex === stepCount;
-  const quizOffset = stepCount + (hasWorked ? 1 : 0);
-  const isConceptQuizStage =
-    !isProblemMode &&
-    activePlan !== null &&
-    stageIndex >= quizOffset &&
-    stageIndex < totalConceptStages;
-  const activeConceptQuizIndex = isConceptQuizStage
-    ? stageIndex - quizOffset
-    : -1;
-
-  const activeSpokenStep =
-    activePlan === null
-      ? null
-      : isProblemMode
-        ? problemQuizOpen
-          ? null
-          : activePlan.steps[Math.min(revealedCount - 1, stepCount - 1)] ?? null
-        : isConceptStepStage
-          ? activePlan.steps[stageIndex] ?? null
-          : null;
-
-  const currentConceptQuiz =
-    isConceptQuizStage && activePlan
-      ? activePlan.quickChecks[activeConceptQuizIndex]
-      : null;
-
-  const progressPct = isProblemMode
-    ? stepCount > 0
-      ? Math.round((Math.min(revealedCount, stepCount) / stepCount) * 100)
-      : 0
-    : totalConceptStages > 0
-      ? Math.round(((stageIndex + 1) / totalConceptStages) * 100)
-      : 0;
-
-  const effectiveInputMode: "doubt" | "new" =
-    activePlan && activeSpokenStep ? inputMode : "new";
-
-  const teacherDisplayName = getTeacherLabel(
-    teacher.id,
-    activeRecord?.language ?? activeLang
+  const autoDetectedWebQuery = useMemo(
+    () =>
+      Boolean(
+        !webSearchMode &&
+          !manualModeLock &&
+          draftTopic.trim() &&
+          looksLikeLiveWebQuery(draftTopic)
+      ),
+    [webSearchMode, manualModeLock, draftTopic]
   );
 
-  useEffect(() => {
-    if (!historyReady || !activeRecordId || !activeRecord) return;
-    setLastActiveLessonId(activeRecordId);
+  const willRunWebSearch = webSearchMode || autoDetectedWebQuery;
 
-    const existing = historyRef.current.find((r) => r.id === activeRecordId);
-    if (!existing) return;
+  const autoDetectedNewTopic = useMemo(
+    () =>
+      Boolean(
+        activePlan &&
+          activeSpokenStep &&
+          !manualModeLock &&
+          !willRunWebSearch &&
+          draftTopic.trim() &&
+          looksLikeNewTopicOrQuestion(draftTopic, activePlan)
+      ),
+    [activePlan, activeSpokenStep, manualModeLock, willRunWebSearch, draftTopic]
+  );
 
-    const changed =
-      existing.lastStageIndex !== stageIndex ||
-      existing.lastRevealedCount !== revealedCount ||
-      JSON.stringify(existing.quizAnswers ?? {}) !==
-        JSON.stringify(quizAnswers);
+  const effectiveInputMode: "doubt" | "new" =
+    !activePlan || !activeSpokenStep || willRunWebSearch
+      ? "new"
+      : manualModeLock
+        ? inputMode
+        : autoDetectedNewTopic
+          ? "new"
+          : inputMode;
 
-    if (!changed) return;
-
-    const updated: SavedLessonRecord = {
-      ...existing,
-      lastStageIndex: stageIndex,
-      lastRevealedCount: revealedCount,
-      quizAnswers,
-      updatedAt: Date.now(),
-    };
-    setHistory((prev) =>
-      prev.map((r) => (r.id === activeRecordId ? updated : r))
-    );
-    void saveLessonRecord(updated);
-  }, [
-    historyReady,
-    activeRecordId,
-    activeRecord,
-    stageIndex,
-    revealedCount,
-    quizAnswers,
-  ]);
-
-  useEffect(() => {
-    if (!toast) return;
-    const t = window.setTimeout(() => setToast(null), 2800);
-    return () => window.clearTimeout(t);
-  }, [toast]);
-
-  useEffect(() => {
-    if (audioRef.current) audioRef.current.playbackRate = playbackRate;
-  }, [playbackRate]);
-
-  useEffect(() => {
-    setShowSimpler(false);
-    setShowCaption(false);
-    setActiveKeyword(null);
-    keywordReqIdRef.current += 1;
-  }, [stageIndex, activeRecordId, revealedCount]);
-
-  useEffect(() => {
-    if (isProblemMode && revealedCount > 1 && !problemQuizOpen) {
-      latestStepEndRef.current?.scrollIntoView({
-        behavior: "smooth",
-        block: "nearest",
-      });
-    }
-  }, [isProblemMode, revealedCount, problemQuizOpen]);
+  const teacherDisplayName = getTeacherLabel(teacher.id, activeRecordLang);
 
   const clearAutoAdvance = useCallback(() => {
     if (autoAdvanceTimerRef.current !== null) {
       window.clearTimeout(autoAdvanceTimerRef.current);
       autoAdvanceTimerRef.current = null;
     }
+    if (autoAdvanceIntervalRef.current !== null) {
+      window.clearInterval(autoAdvanceIntervalRef.current);
+      autoAdvanceIntervalRef.current = null;
+    }
+    setNextCountdown(null);
   }, []);
 
   const stopAudio = useCallback(() => {
@@ -699,6 +968,128 @@ export default function ClassroomPage() {
     setVoiceLoading(false);
     setIsSpeaking(false);
   }, [clearAutoAdvance]);
+
+  // Restore last active lesson for this Class + Subject scope
+  useEffect(() => {
+    if (!historyReady || !mounted) return;
+    if (restoredForScopeRef.current === activeScopeKey) return;
+    restoredForScopeRef.current = activeScopeKey;
+
+    const hasPendingHandoff =
+      typeof window !== "undefined" &&
+      (Boolean(window.sessionStorage.getItem("crackly:pending_scan_topic")) ||
+        Boolean(window.sessionStorage.getItem("crackly:pending_demo_id")));
+
+    if (hasPendingHandoff) return;
+
+    const lastId = getLastActiveLessonId();
+    const target = lastId
+      ? historyRef.current.find(
+          (r) =>
+            r.id === lastId &&
+            r.plan.classLevel === activeClass &&
+            subjectsMatch(r.plan.subject, displaySubject)
+        )
+      : null;
+
+    if (target) {
+      suppressAutoSpeakRef.current = true;
+      lastSpokenKeyRef.current = null;
+      const clampedStep = Math.min(
+        Math.max(0, target.lastStageIndex ?? 0),
+        Math.max(0, target.plan.steps.length - 1)
+      );
+      const stepObj = target.plan.steps[clampedStep];
+      const beatsLen = stepObj
+        ? getStepBeats(stepObj, target.language).length
+        : 1;
+
+      setActiveRecordId(target.id);
+      setActiveStepIndex(clampedStep);
+      setUnlockedStepCount(Math.max(1, target.plan.steps.length));
+      setActiveBeatIndex(0);
+      setRevealedBeatCount(beatsLen);
+      setWrapupUnlocked(false);
+      setLessonFinished(false);
+      setQuizAnswers(target.quizAnswers ?? {});
+      setLanguage(target.language);
+      setInputMode("doubt");
+      setManualModeLock(false);
+    } else {
+      lastSpokenKeyRef.current = null;
+      setActiveRecordId(null);
+      setActiveStepIndex(0);
+      setUnlockedStepCount(1);
+      setActiveBeatIndex(0);
+      setRevealedBeatCount(1);
+      setWrapupUnlocked(false);
+      setLessonFinished(false);
+      setQuizAnswers({});
+      setInputMode("new");
+      setManualModeLock(false);
+    }
+  }, [
+    historyReady,
+    mounted,
+    activeClass,
+    displaySubject,
+    activeScopeKey,
+    setLanguage,
+  ]);
+
+  // Persist lesson progress
+  useEffect(() => {
+    if (!historyReady || !activeRecordId || !activeRecord) return;
+    setLastActiveLessonId(activeRecordId);
+
+    const existing = historyRef.current.find((r) => r.id === activeRecordId);
+    if (!existing) return;
+
+    const changed =
+      existing.lastStageIndex !== activeStepIndex ||
+      existing.lastRevealedCount !== unlockedStepCount ||
+      JSON.stringify(existing.quizAnswers ?? {}) !==
+        JSON.stringify(quizAnswers);
+
+    if (!changed) return;
+
+    const updated: SavedLessonRecord = {
+      ...existing,
+      lastStageIndex: activeStepIndex,
+      lastRevealedCount: unlockedStepCount,
+      quizAnswers,
+      updatedAt: Date.now(),
+    };
+    setHistory((prev) =>
+      prev.map((r) => (r.id === activeRecordId ? updated : r))
+    );
+    void saveLessonRecord(updated);
+  }, [
+    historyReady,
+    activeRecordId,
+    activeRecord,
+    activeStepIndex,
+    unlockedStepCount,
+    quizAnswers,
+  ]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = window.setTimeout(() => setToast(null), 2800);
+    return () => window.clearTimeout(t);
+  }, [toast]);
+
+  useEffect(() => {
+    if (audioRef.current) audioRef.current.playbackRate = playbackRate;
+  }, [playbackRate]);
+
+  useEffect(() => {
+    clearAutoAdvance();
+    setShowSimpler(false);
+    setActiveKeyword(null);
+    setPlanMenuOpen(false);
+    keywordReqIdRef.current += 1;
+  }, [activeStepIndex, activeRecordId, clearAutoAdvance]);
 
   const mic = useVoiceInput({
     language: activeLang,
@@ -716,6 +1107,30 @@ export default function ClassroomPage() {
       setToast(msg);
     },
   });
+
+  const handleBackNavigation = () => {
+    stopAudio();
+    mic.stop();
+    if (typeof window !== "undefined" && window.history.length > 1) {
+      router.back();
+    } else {
+      router.push("/learn");
+    }
+  };
+
+  const openPricingModal = useCallback(
+    (
+      reason: "limit" | "feature" | "upgrade" = "upgrade",
+      featureLabel?: string
+    ) => {
+      stopAudio();
+      mic.stop();
+      setPricingReason(reason);
+      setPricingFeatureLabel(featureLabel);
+      setPricingOpen(true);
+    },
+    [mic, stopAudio]
+  );
 
   const handleToggleMic = () => {
     if (mic.listening) {
@@ -738,62 +1153,375 @@ export default function ClassroomPage() {
     const cache = audioCacheRef.current;
     return () => {
       abortRef.current?.abort();
+      webAbortRef.current?.abort();
       stopAudio();
       Object.values(cache).forEach((url) => URL.revokeObjectURL(url));
     };
   }, [stopAudio]);
 
-  const advanceContinuousFlow = useCallback(() => {
-    if (!autoAdvance || !activePlan) return;
-    clearAutoAdvance();
-    autoAdvanceTimerRef.current = window.setTimeout(() => {
-      if (isProblemMode) {
-        if (!problemQuizOpen && revealedCount < stepCount) {
-          setRevealedCount((prev) => Math.min(stepCount, prev + 1));
-        }
-      } else if (isConceptStepStage) {
-        if (stageIndex < stepCount - 1) setStageIndex((prev) => prev + 1);
-        else if (hasWorked) setStageIndex(stepCount);
-      }
-    }, 1200);
-  }, [
-    autoAdvance,
-    activePlan,
-    clearAutoAdvance,
-    isProblemMode,
-    problemQuizOpen,
-    revealedCount,
-    stepCount,
-    isConceptStepStage,
-    stageIndex,
-    hasWorked,
-  ]);
+  // =========================================================================
+  // 2-STAGE ON-DEMAND & BACKGROUND STEP / WRAPUP FETCHERS (DEDUPLICATED)
+  // =========================================================================
+  const ensureStepLoaded = useCallback(
+    async (
+      recordId: string,
+      stepNumber: number,
+      showIndicator = false
+    ): Promise<LessonStep | null> => {
+      const existingRec = historyRef.current.find((r) => r.id === recordId);
+      const alreadyLoaded = existingRec?.plan.steps[stepNumber - 1];
+      if (alreadyLoaded) return alreadyLoaded;
 
-  const prefetchAudio = useCallback(
-    async (text: string, cacheKey: string, langForVoice: LanguageMode) => {
-      if (audioCacheRef.current[cacheKey]) return;
-      try {
-        const res = await fetch("/api/speak", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text, teacherId, language: langForVoice }),
-        });
-        if (!res.ok) return;
-        const blob = await res.blob();
-        if (!audioCacheRef.current[cacheKey]) {
-          audioCacheRef.current[cacheKey] = URL.createObjectURL(blob);
-        }
-      } catch {
-        // silent prefetch
+      const roadmap = roadmapsRef.current[recordId];
+      if (!existingRec || !roadmap) return null;
+      const outline = roadmap.steps[stepNumber - 1];
+      if (!outline) return null;
+
+      const flightKey = `${recordId}:s${stepNumber}`;
+      const existingPromise = stepInFlightRef.current[flightKey];
+      if (existingPromise) {
+        if (showIndicator) setLoadingStepNumber(stepNumber);
+        const res = await existingPromise;
+        if (showIndicator)
+          setLoadingStepNumber((cur) => (cur === stepNumber ? null : cur));
+        return res;
       }
+
+      if (showIndicator) setLoadingStepNumber(stepNumber);
+
+      const storeNow = useAppStore.getState();
+      const promise = (async (): Promise<LessonStep | null> => {
+        try {
+          const res = await fetch("/api/teach", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              stage: "step",
+              topic: existingRec.topicQuery,
+              lessonTitle: roadmap.title,
+              mode: roadmap.mode,
+              classLevel: roadmap.classLevel,
+              stream: storeNow.selectedStream,
+              subject: roadmap.subject,
+              teacherId: storeNow.teacherId,
+              language: existingRec.language,
+              examMode: storeNow.examMode,
+              pacingTier: roadmap.pacingTier,
+              stepNumber,
+              totalSteps: roadmap.steps.length,
+              stepTitle: outline.title,
+              stepGoal: outline.goal,
+              previousStepTitles: roadmap.steps
+                .slice(0, stepNumber - 1)
+                .map((s) => s.title),
+              diagramLabels: roadmap.diagramLabels.map((l) => l.name),
+              diagramFocusHint: outline.diagramFocus ?? null,
+            }),
+          });
+
+          const data = (await res.json()) as TeachStepApiResponse;
+          if (!res.ok || !data.ok) return null;
+
+          const newStep = data.step;
+          setHistory((prev) =>
+            prev.map((rec) => {
+              if (rec.id !== recordId) return rec;
+              const mergedSteps = [...rec.plan.steps];
+              const existingIdx = mergedSteps.findIndex(
+                (s) => s.stepNumber === stepNumber
+              );
+              if (existingIdx >= 0) mergedSteps[existingIdx] = newStep;
+              else mergedSteps.push(newStep);
+              mergedSteps.sort((a, b) => a.stepNumber - b.stepNumber);
+
+              const updated: SavedLessonRecord = {
+                ...rec,
+                updatedAt: Date.now(),
+                plan: {
+                  ...rec.plan,
+                  steps: mergedSteps,
+                },
+              };
+              void saveLessonRecord(updated);
+              return updated;
+            })
+          );
+          return newStep;
+        } catch {
+          return null;
+        } finally {
+          delete stepInFlightRef.current[flightKey];
+        }
+      })();
+
+      stepInFlightRef.current[flightKey] = promise;
+      const result = await promise;
+      if (showIndicator) {
+        setLoadingStepNumber((cur) => (cur === stepNumber ? null : cur));
+      }
+      return result;
+    },
+    []
+  );
+
+  const ensureWrapupLoaded = useCallback(
+    async (
+      recordId: string,
+      showIndicator = false
+    ): Promise<LessonWrapup | null> => {
+      const existingRec = historyRef.current.find((r) => r.id === recordId);
+      if (!existingRec) return null;
+
+      const hasWrapupAlready =
+        existingRec.plan.quickChecks.length > 0 &&
+        (existingRec.plan.recapRows?.length ?? 0) > 0;
+      if (hasWrapupAlready) return null;
+
+      const existingFlight = wrapupInFlightRef.current[recordId];
+      if (existingFlight) {
+        if (showIndicator) setWrapupLoading(true);
+        const res = await existingFlight;
+        if (showIndicator) setWrapupLoading(false);
+        return res;
+      }
+
+      if (showIndicator) setWrapupLoading(true);
+
+      const storeNow = useAppStore.getState();
+      const roadmap = roadmapsRef.current[recordId];
+
+      const promise = (async (): Promise<LessonWrapup | null> => {
+        try {
+          const latestRec =
+            historyRef.current.find((r) => r.id === recordId) ?? existingRec;
+          const headings =
+            roadmap?.steps.map((s) => s.title) ??
+            latestRec.plan.steps.map((s) => s.boardHeading);
+
+          const res = await fetch("/api/teach", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              stage: "wrapup",
+              topic: latestRec.topicQuery,
+              lessonTitle: latestRec.plan.title,
+              mode: latestRec.plan.mode,
+              classLevel: latestRec.plan.classLevel,
+              subject: latestRec.plan.subject,
+              teacherId: storeNow.teacherId,
+              language: latestRec.language,
+              examMode: storeNow.examMode,
+              stepHeadings: headings,
+              finalAnswer: latestRec.plan.finalAnswer ?? null,
+            }),
+          });
+
+          const data = (await res.json()) as TeachWrapupApiResponse;
+          if (!res.ok || !data.ok) return null;
+
+          const w = data.wrapup;
+          setHistory((prev) =>
+            prev.map((rec) => {
+              if (rec.id !== recordId) return rec;
+              const updated: SavedLessonRecord = {
+                ...rec,
+                updatedAt: Date.now(),
+                plan: {
+                  ...rec.plan,
+                  finalAnswer: w.finalAnswer ?? rec.plan.finalAnswer,
+                  verificationNote:
+                    w.verificationNote ?? rec.plan.verificationNote,
+                  workedExample: w.workedExample ?? rec.plan.workedExample,
+                  examNotes: w.examNotes,
+                  keyTerms:
+                    w.keyTerms.length > 0 ? w.keyTerms : rec.plan.keyTerms,
+                  quickChecks:
+                    w.quickChecks.length > 0
+                      ? w.quickChecks
+                      : rec.plan.quickChecks,
+                  recapRows:
+                    w.recapRows.length > 0 ? w.recapRows : rec.plan.recapRows,
+                  nextTopicSuggestion:
+                    w.nextTopicSuggestion ?? rec.plan.nextTopicSuggestion,
+                },
+              };
+              void saveLessonRecord(updated);
+              return updated;
+            })
+          );
+          return w;
+        } catch {
+          return null;
+        } finally {
+          delete wrapupInFlightRef.current[recordId];
+        }
+      })();
+
+      wrapupInFlightRef.current[recordId] = promise;
+      const result = await promise;
+      if (showIndicator) setWrapupLoading(false);
+      return result;
+    },
+    []
+  );
+
+  // =========================================================================
+  // AUDIO ENGINE (DEDUPLICATED PREFETCH + ZERO DOUBLE-START)
+  // =========================================================================
+  const fetchAudioBlobUrl = useCallback(
+    async (
+      text: string,
+      cacheKey: string,
+      langForVoice: LanguageMode
+    ): Promise<string | null> => {
+      const existingUrl = audioCacheRef.current[cacheKey];
+      if (existingUrl) return existingUrl;
+
+      const inflight = audioInFlightRef.current[cacheKey];
+      if (inflight) return inflight;
+
+      const promise = (async (): Promise<string | null> => {
+        try {
+          const res = await fetch("/api/speak", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ text, teacherId, language: langForVoice }),
+          });
+          if (!res.ok) return null;
+          const blob = await res.blob();
+          if (!audioCacheRef.current[cacheKey]) {
+            audioCacheRef.current[cacheKey] = URL.createObjectURL(blob);
+          }
+          return audioCacheRef.current[cacheKey];
+        } catch {
+          return null;
+        } finally {
+          delete audioInFlightRef.current[cacheKey];
+        }
+      })();
+
+      audioInFlightRef.current[cacheKey] = promise;
+      return promise;
     },
     [teacherId]
   );
 
+  const navigateToStep = useCallback(
+    async (targetIdx: number, beatIdx = 0, autoPlay = true) => {
+      if (!activeRecordId) return;
+      clearAutoAdvance();
+
+      const total = Math.max(
+        activePlan?.steps.length ?? 0,
+        activeRoadmap?.steps.length ?? 0
+      );
+      if (targetIdx < 0 || targetIdx >= total) return;
+
+      const loaded = await ensureStepLoaded(activeRecordId, targetIdx + 1, true);
+      if (!loaded) {
+        setToast(`Step ${targetIdx + 1} load nahi ho paaya. Dubara try karo.`);
+        return;
+      }
+
+      if (!autoPlay) suppressAutoSpeakRef.current = true;
+      lastSpokenKeyRef.current = null;
+      setWrapupUnlocked(false);
+      setUnlockedStepCount((prev) => Math.max(prev, targetIdx + 1));
+      setActiveStepIndex(targetIdx);
+      setActiveBeatIndex(beatIdx);
+      setRevealedBeatCount(Math.max(1, beatIdx + 1));
+    },
+    [
+      activeRecordId,
+      activePlan?.steps.length,
+      activeRoadmap?.steps.length,
+      clearAutoAdvance,
+      ensureStepLoaded,
+    ]
+  );
+
+  const openWrapupSection = useCallback(() => {
+    clearAutoAdvance();
+    stopAudio();
+    lastSpokenKeyRef.current = null;
+    setWrapupUnlocked(true);
+    setLessonFinished(true);
+    setPlanMenuOpen(false);
+    if (activeRecordId) {
+      setUnlockedStepCount((prev) => Math.max(prev, totalPlannedSteps));
+      void ensureWrapupLoaded(activeRecordId, true);
+    }
+  }, [
+    clearAutoAdvance,
+    stopAudio,
+    activeRecordId,
+    totalPlannedSteps,
+    ensureWrapupLoaded,
+  ]);
+
+  const startCountdownToNext = useCallback(
+    (target: "step" | "wrapup") => {
+      clearAutoAdvance();
+      let remaining = STEP_BREATH_SECONDS;
+      setNextCountdown({ seconds: remaining, target });
+
+      autoAdvanceIntervalRef.current = window.setInterval(() => {
+        remaining -= 1;
+        if (remaining > 0) {
+          setNextCountdown({ seconds: remaining, target });
+        } else {
+          clearAutoAdvance();
+          if (target === "step") {
+            void navigateToStep(activeStepIndex + 1, 0, true);
+          } else {
+            openWrapupSection();
+          }
+        }
+      }, 1000);
+    },
+    [clearAutoAdvance, navigateToStep, activeStepIndex, openWrapupSection]
+  );
+
+  const handleBeatFinished = useCallback(() => {
+    if (!autoAdvance || !activePlan || wrapupUnlocked) return;
+
+    if (activeBeatIndex + 1 < activeStepBeats.length) {
+      clearAutoAdvance();
+      autoAdvanceTimerRef.current = window.setTimeout(() => {
+        const nextBeat = activeBeatIndex + 1;
+        setActiveBeatIndex(nextBeat);
+        setRevealedBeatCount((prev) => Math.max(prev, nextBeat + 1));
+      }, BEAT_GAP_MS);
+      return;
+    }
+
+    if (activeStepIndex + 1 < totalPlannedSteps) {
+      startCountdownToNext("step");
+      return;
+    }
+
+    startCountdownToNext("wrapup");
+  }, [
+    autoAdvance,
+    activePlan,
+    wrapupUnlocked,
+    activeBeatIndex,
+    activeStepBeats.length,
+    clearAutoAdvance,
+    activeStepIndex,
+    totalPlannedSteps,
+    startCountdownToNext,
+  ]);
+
+  // Keep latest beat-end handler in ref so audio callbacks never go stale or restart
+  useEffect(() => {
+    onBeatEndedRef.current = handleBeatFinished;
+  }, [handleBeatFinished]);
+
   const playBrowserFallback = useCallback(
-    (text: string, langForVoice: LanguageMode) => {
+    (text: string, langForVoice: LanguageMode, onDone?: () => void) => {
       if (typeof window === "undefined" || !("speechSynthesis" in window)) {
-        advanceContinuousFlow();
+        onDone?.();
         return;
       }
       window.speechSynthesis.cancel();
@@ -818,16 +1546,21 @@ export default function ClassroomPage() {
       };
       utterance.onend = () => {
         setIsSpeaking(false);
-        advanceContinuousFlow();
+        onDone?.();
       };
       utterance.onerror = () => setIsSpeaking(false);
       window.speechSynthesis.speak(utterance);
     },
-    [advanceContinuousFlow, playbackRate]
+    [playbackRate]
   );
 
   const speakText = useCallback(
-    async (text: string, cacheKey: string, langForVoice: LanguageMode) => {
+    async (
+      text: string,
+      cacheKey: string,
+      langForVoice: LanguageMode,
+      onDone?: () => void
+    ) => {
       stopAudio();
       const myAudioId = audioReqIdRef.current;
       setAutoplayBlocked(false);
@@ -844,12 +1577,13 @@ export default function ClassroomPage() {
         };
         audio.onended = () => {
           setIsSpeaking(false);
-          if (myAudioId === audioReqIdRef.current) advanceContinuousFlow();
+          if (myAudioId === audioReqIdRef.current) onDone?.();
         };
         audio.onerror = () => {
           setIsSpeaking(false);
-          if (myAudioId === audioReqIdRef.current)
-            playBrowserFallback(text, langForVoice);
+          if (myAudioId === audioReqIdRef.current) {
+            playBrowserFallback(text, langForVoice, onDone);
+          }
         };
         try {
           await audio.play();
@@ -866,103 +1600,145 @@ export default function ClassroomPage() {
       }
 
       setVoiceLoading(true);
-      try {
-        const res = await fetch("/api/speak", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text, teacherId, language: langForVoice }),
-        });
-        if (myAudioId !== audioReqIdRef.current) return;
-        if (!res.ok) {
-          setVoiceLoading(false);
-          playBrowserFallback(text, langForVoice);
-          return;
-        }
-        const blob = await res.blob();
-        if (myAudioId !== audioReqIdRef.current) return;
-        const blobUrl = URL.createObjectURL(blob);
-        audioCacheRef.current[cacheKey] = blobUrl;
-        setVoiceLoading(false);
-        await playBlobUrl(blobUrl);
-      } catch {
-        if (myAudioId !== audioReqIdRef.current) return;
-        setVoiceLoading(false);
-        playBrowserFallback(text, langForVoice);
+      const blobUrl = await fetchAudioBlobUrl(text, cacheKey, langForVoice);
+      if (myAudioId !== audioReqIdRef.current) return;
+      setVoiceLoading(false);
+      if (!blobUrl) {
+        playBrowserFallback(text, langForVoice, onDone);
+        return;
       }
+      await playBlobUrl(blobUrl);
     },
-    [
-      advanceContinuousFlow,
-      playbackRate,
-      playBrowserFallback,
-      stopAudio,
-      teacherId,
-    ]
+    [fetchAudioBlobUrl, playbackRate, playBrowserFallback, stopAudio]
   );
 
+  // EFFECT A: Background Step & Wrapup Prefetch (isolated so it never restarts audio)
   useEffect(() => {
+    if (!activeRecordId || loading || wrapupUnlocked) return;
+    if (activeStepIndex + 1 < totalPlannedSteps) {
+      void ensureStepLoaded(activeRecordId, activeStepIndex + 2, false);
+    } else if (totalPlannedSteps > 0) {
+      void ensureWrapupLoaded(activeRecordId, false);
+    }
+  }, [
+    activeRecordId,
+    activeStepIndex,
+    totalPlannedSteps,
+    loading,
+    wrapupUnlocked,
+    ensureStepLoaded,
+    ensureWrapupLoaded,
+  ]);
+
+  // EFFECT B: Beat Playback & Next-Beat Audio Prefetch (strictly keyed — ZERO double-start!)
+  useEffect(() => {
+    const blockedByModal =
+      testOpen || flashcardsOpen || mistakesOpen || timetableOpen || pricingOpen;
+
     if (
-      !activeSpokenStep ||
       !activeRecordId ||
-      !activeRecord ||
+      !activeBeatId ||
+      wrapupUnlocked ||
       loading ||
-      testOpen
+      webSearching ||
+      blockedByModal
     ) {
-      if (!activeSpokenStep || testOpen) stopAudio();
+      if (!activeBeatId || wrapupUnlocked || blockedByModal) {
+        stopAudio();
+      }
       return;
     }
+
+    const rec = historyRef.current.find((r) => r.id === activeRecordId);
+    const stepObj = rec?.plan.steps[activeStepIndex];
+    if (!rec || !stepObj) return;
+
+    const beats = getStepBeats(stepObj, rec.language);
+    const beat = beats[activeBeatIndex];
+    if (!beat) return;
 
     if (suppressAutoSpeakRef.current) {
       suppressAutoSpeakRef.current = false;
       return;
     }
 
-    const nextIdx = isProblemMode ? revealedCount : stageIndex + 1;
-    const nextStep = activePlan?.steps[nextIdx];
-    if (nextStep && activeRecord.language === activeLang) {
-      const nextScript =
-        activeRecord.language === "hinglish"
-          ? nextStep.voiceScript || nextStep.speech
-          : nextStep.speech;
-      void prefetchAudio(
-        nextScript,
-        `${activeRecordId}-${nextStep.stepNumber}-${teacherId}-${activeRecord.language}`,
-        activeRecord.language
-      );
+    const lang = rec.language;
+    const speakKey = `${activeRecordId}-${beat.beatId}-${teacherId}-${lang}`;
+
+    // Silently prefetch next 2 beats in background
+    const upcomingBeats: Array<{ key: string; script: string }> = [];
+    for (let offset = 1; offset <= 2; offset++) {
+      const candidate = beats[activeBeatIndex + offset];
+      if (candidate) {
+        upcomingBeats.push({
+          key: `${activeRecordId}-${candidate.beatId}-${teacherId}-${lang}`,
+          script:
+            lang === "hinglish"
+              ? candidate.voiceScript || candidate.speech
+              : candidate.speech,
+        });
+      }
+    }
+    if (upcomingBeats.length < 2 && rec.plan.steps[activeStepIndex + 1]) {
+      const nextStepObj = rec.plan.steps[activeStepIndex + 1];
+      const nextFirstBeat = getStepBeats(nextStepObj, lang)[0];
+      if (nextFirstBeat) {
+        upcomingBeats.push({
+          key: `${activeRecordId}-${nextFirstBeat.beatId}-${teacherId}-${lang}`,
+          script:
+            lang === "hinglish"
+              ? nextFirstBeat.voiceScript || nextFirstBeat.speech
+              : nextFirstBeat.speech,
+        });
+      }
     }
 
-    if (!voiceOn || activeRecord.language !== activeLang) return;
+    let cancelled = false;
+    if (upcomingBeats.length > 0 && lang === activeLang) {
+      void (async () => {
+        for (const item of upcomingBeats) {
+          if (cancelled) return;
+          await fetchAudioBlobUrl(item.script, item.key, lang);
+        }
+      })();
+    }
+
+    if (!voiceOn || lang !== activeLang) return;
+    if (lastSpokenKeyRef.current === speakKey) return;
+
+    lastSpokenKeyRef.current = speakKey;
     const scriptToSpeak =
-      activeRecord.language === "hinglish"
-        ? activeSpokenStep.voiceScript || activeSpokenStep.speech
-        : activeSpokenStep.speech;
-    void speakText(
-      scriptToSpeak,
-      `${activeRecordId}-${activeSpokenStep.stepNumber}-${teacherId}-${activeRecord.language}`,
-      activeRecord.language
+      lang === "hinglish" ? beat.voiceScript || beat.speech : beat.speech;
+    void speakText(scriptToSpeak, speakKey, lang, () =>
+      onBeatEndedRef.current()
     );
+
+    return () => {
+      cancelled = true;
+    };
   }, [
     voiceOn,
     activeRecordId,
-    activeRecord,
-    activePlan,
-    activeSpokenStep,
-    isProblemMode,
-    revealedCount,
-    stageIndex,
+    activeStepIndex,
+    activeBeatIndex,
+    activeBeatId,
+    wrapupUnlocked,
     teacherId,
     activeLang,
     loading,
+    webSearching,
     testOpen,
-    prefetchAudio,
+    flashcardsOpen,
+    mistakesOpen,
+    timetableOpen,
+    pricingOpen,
+    fetchAudioBlobUrl,
     speakText,
     stopAudio,
   ]);
 
   const fetchDiagramForRecord = useCallback(
     async (recordId: string, plan: LessonPlan, topicQuery: string) => {
-      const userExplicitlyAsked =
-        /\b(diagram|draw|sketch|chitra|label\s+karo)\b/i.test(topicQuery);
-
       setHistory((prev) =>
         prev.map((r) =>
           r.id === recordId
@@ -990,21 +1766,11 @@ export default function ClassroomPage() {
             if (r.id !== recordId) return r;
             let nextRec: SavedLessonRecord;
             if (!res.ok || !data.ok) {
-              if (!data.ok && data.notFound && !userExplicitlyAsked) {
-                nextRec = {
-                  ...r,
-                  diagramLoading: false,
-                  diagramError: null,
-                  updatedAt: Date.now(),
-                  plan: { ...r.plan, needsDiagram: false },
-                };
-              } else {
-                nextRec = {
-                  ...r,
-                  diagramLoading: false,
-                  diagramError: !data.ok ? data.message : ui.diagramFail,
-                };
-              }
+              nextRec = {
+                ...r,
+                diagramLoading: false,
+                diagramError: !data.ok ? data.message : ui.diagramFail,
+              };
             } else {
               nextRec = {
                 ...r,
@@ -1035,26 +1801,55 @@ export default function ClassroomPage() {
     (rec: SavedLessonRecord, silentVoice = true) => {
       stopAudio();
       suppressAutoSpeakRef.current = silentVoice;
+      lastSpokenKeyRef.current = null;
       setTestOpen(false);
+      setFlashcardsOpen(false);
+      setMistakesOpen(false);
+      setTimetableOpen(false);
+      setAskDrawerOpen(false);
+      setWebResult(null);
       setErrorInfo(null);
+      setViewMode("board");
       setLanguage(rec.language);
       setActiveRecordId(rec.id);
       setLastActiveLessonId(rec.id);
-      setStageIndex(rec.lastStageIndex ?? 0);
-      setRevealedCount(rec.lastRevealedCount ?? 1);
+
+      const safeStepIdx = Math.min(
+        Math.max(0, rec.lastStageIndex ?? 0),
+        Math.max(0, rec.plan.steps.length - 1)
+      );
+      const stepObj = rec.plan.steps[safeStepIdx];
+      const beatCount = stepObj
+        ? getStepBeats(stepObj, rec.language).length
+        : 1;
+
+      setActiveStepIndex(safeStepIdx);
+      setUnlockedStepCount(Math.max(1, rec.plan.steps.length));
+      setActiveBeatIndex(0);
+      setRevealedBeatCount(silentVoice ? beatCount : 1);
+      setWrapupUnlocked(false);
+      setLessonFinished(false);
       setQuizAnswers(rec.quizAnswers ?? {});
-      setProblemQuizOpen(false);
       setExpandedBreakdowns({});
       setShowSimpler(false);
       setInputMode("doubt");
+      setManualModeLock(false);
 
-      if (rec.plan.needsDiagram && !rec.diagramUrl && !rec.diagramLoading) {
+      if (
+        rec.plan.needsDiagram &&
+        !rec.plan.visualSpec &&
+        !rec.diagramUrl &&
+        !rec.diagramLoading
+      ) {
         void fetchDiagramForRecord(rec.id, rec.plan, rec.topicQuery);
       }
     },
     [fetchDiagramForRecord, setLanguage, stopAudio]
   );
 
+  // =========================================================================
+  // 2-STAGE FAST ASK TEACHER (Roadmap -> Step 1 -> Silent Background Prefetch)
+  // =========================================================================
   const askTeacher = async (
     rawTopic: string,
     overrideLang?: LanguageMode,
@@ -1065,10 +1860,20 @@ export default function ClassroomPage() {
     if (!clean) return;
     mic.stop();
     setTestOpen(false);
+    setFlashcardsOpen(false);
+    setMistakesOpen(false);
+    setTimetableOpen(false);
+    setAskDrawerOpen(false);
+    setPlanMenuOpen(false);
+    setWebResult(null);
+    setManualModeLock(false);
+
     const storeNow = useAppStore.getState();
     const targetLang = overrideLang ?? storeNow.language ?? activeLang;
     const targetClassLevel =
       overrideMeta?.classLevel ?? storeNow.selectedClass ?? 10;
+    const targetSubject =
+      overrideMeta?.subject ?? storeNow.selectedSubject ?? "General";
     const copy = UI_COPY[targetLang];
 
     if (!forceFresh) {
@@ -1076,6 +1881,7 @@ export default function ClassroomPage() {
       const existing = historyRef.current.find(
         (rec) =>
           rec.plan.classLevel === targetClassLevel &&
+          subjectsMatch(rec.plan.subject, targetSubject) &&
           rec.language === targetLang &&
           (normalizeTopicKey(rec.topicQuery) === normalized ||
             normalizeTopicKey(rec.plan.title) === normalized)
@@ -1088,6 +1894,13 @@ export default function ClassroomPage() {
       }
     }
 
+    const latestQuota = getDailyQuotaState();
+    if (!latestQuota.canAsk) {
+      setQuota(latestQuota);
+      openPricingModal("limit");
+      return;
+    }
+
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -1096,51 +1909,223 @@ export default function ClassroomPage() {
 
     stopAudio();
     suppressAutoSpeakRef.current = false;
+    lastSpokenKeyRef.current = null;
     setLoading(true);
+    setPlanningPhase("understanding");
+    setPlanningTopic(clean);
+    setPlanningRoadmap(null);
     setLastAttemptTopic(clean);
     setErrorInfo(null);
     setDraftTopic("");
     setQuizAnswers({});
     setShowSimpler(false);
     setExpandedBreakdowns({});
-    setProblemQuizOpen(false);
+    setWrapupUnlocked(false);
+    setLessonFinished(false);
+    setViewMode("board");
 
     try {
-      const res = await fetch("/api/teach", {
+      // STAGE 1: Fast ~3-5s Roadmap
+      setPlanningPhase("planning");
+      const roadmapRes = await fetch("/api/teach", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: controller.signal,
         body: JSON.stringify({
+          stage: "roadmap",
           topic: clean,
           classLevel: targetClassLevel,
           stream: storeNow.selectedStream,
-          subject: overrideMeta?.subject ?? storeNow.selectedSubject ?? "General",
+          subject: targetSubject,
           teacherId: storeNow.teacherId,
           language: targetLang,
           examMode: storeNow.examMode,
         }),
       });
-      const data = (await res.json()) as TeachApiResponse;
+      const roadmapData = (await roadmapRes.json()) as TeachRoadmapApiResponse;
       if (myReqId !== requestIdRef.current) return;
-      if (!res.ok || !data.ok) {
-        setErrorInfo(!data.ok ? data.message : copy.loadFailFallback);
+
+      if (!roadmapRes.ok || !roadmapData.ok) {
+        if (
+          !roadmapData.ok &&
+          (roadmapData.error === "AUTH_ERROR" ||
+            roadmapData.error === "MISSING_API_KEY" ||
+            roadmapData.error === "RATE_LIMITED")
+        ) {
+          setErrorInfo(roadmapData.message);
+          return;
+        }
+
+        const fullRes = await fetch("/api/teach", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({
+            stage: "full",
+            topic: clean,
+            classLevel: targetClassLevel,
+            stream: storeNow.selectedStream,
+            subject: targetSubject,
+            teacherId: storeNow.teacherId,
+            language: targetLang,
+            examMode: storeNow.examMode,
+          }),
+        });
+        const fullData = (await fullRes.json()) as TeachApiResponse;
+        if (myReqId !== requestIdRef.current) return;
+        if (!fullRes.ok || !fullData.ok) {
+          setErrorInfo(!fullData.ok ? fullData.message : copy.loadFailFallback);
+          return;
+        }
+
+        setQuota(consumeDailyDoubt());
+        const now = Date.now();
+        const recordId = `ai_${now.toString(36)}`;
+        const wantsVisualDiagram =
+          !fullData.lesson.visualSpec &&
+          (fullData.lesson.needsDiagram ||
+            /\b(ray\s+diagram|convex\s+lens|concave\s+lens|capacitor|resistor|circuit|projectile|draw\s+a|labelled\s+diagram)\b/i.test(
+              clean
+            ));
+
+        const record: SavedLessonRecord = {
+          id: recordId,
+          topicQuery: clean,
+          language: targetLang,
+          model: fullData.model,
+          plan: {
+            ...fullData.lesson,
+            needsDiagram: wantsVisualDiagram,
+            classLevel: targetClassLevel,
+          },
+          diagramUrl: null,
+          diagramError: null,
+          diagramLoading: wantsVisualDiagram,
+          createdAt: now,
+          updatedAt: now,
+          starred: false,
+          lastStageIndex: 0,
+          lastRevealedCount: 1,
+          quizAnswers: {},
+          stepDoubts: {},
+        };
+
+        historyRef.current = [record, ...historyRef.current];
+        setHistory((prev) => [record, ...prev]);
+        setActiveRecordId(recordId);
+        setLastActiveLessonId(recordId);
+        setActiveStepIndex(0);
+        setUnlockedStepCount(1);
+        setActiveBeatIndex(0);
+        setRevealedBeatCount(1);
+        setNotesTab("notes");
+        setInputMode("doubt");
+        void saveLessonRecord(record);
+        if (wantsVisualDiagram) {
+          void fetchDiagramForRecord(recordId, record.plan, clean);
+        }
         return;
       }
 
+      const roadmap = roadmapData.roadmap;
+      setPlanningRoadmap(roadmap);
+      setPlanningPhase("preparing_step1");
+
+      // STAGE 2: Fetch Step 1 immediately
+      const firstOutline = roadmap.steps[0];
+      const step1Res = await fetch("/api/teach", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          stage: "step",
+          topic: clean,
+          lessonTitle: roadmap.title,
+          mode: roadmap.mode,
+          classLevel: targetClassLevel,
+          stream: storeNow.selectedStream,
+          subject: roadmap.subject,
+          teacherId: storeNow.teacherId,
+          language: targetLang,
+          examMode: storeNow.examMode,
+          pacingTier: roadmap.pacingTier,
+          stepNumber: 1,
+          totalSteps: roadmap.steps.length,
+          stepTitle: firstOutline.title,
+          stepGoal: firstOutline.goal,
+          previousStepTitles: [],
+          diagramLabels: roadmap.diagramLabels.map((l) => l.name),
+          diagramFocusHint: firstOutline.diagramFocus ?? null,
+        }),
+      });
+      const step1Data = (await step1Res.json()) as TeachStepApiResponse;
+      if (myReqId !== requestIdRef.current) return;
+      if (!step1Res.ok || !step1Data.ok) {
+        setErrorInfo(!step1Data.ok ? step1Data.message : copy.loadFailFallback);
+        return;
+      }
+
+      setQuota(consumeDailyDoubt());
+
       const now = Date.now();
       const recordId = `ai_${now.toString(36)}`;
+      const wantsVisualDiagram =
+        !roadmap.visualSpec &&
+        (roadmap.needsDiagram ||
+          /\b(ray\s+diagram|convex\s+lens|concave\s+lens|capacitor|resistor|circuit|projectile|draw\s+a|labelled\s+diagram)\b/i.test(
+            clean
+          ));
+
+      const initialPlan: LessonPlan = {
+        mode: roadmap.mode,
+        syllabusCheck: roadmap.syllabusCheck,
+        visualSpec: roadmap.visualSpec ?? null,
+        title: roadmap.title,
+        subject: roadmap.subject,
+        classLevel: targetClassLevel,
+        summary: roadmap.summary,
+        problemStatement: roadmap.problemStatement ?? null,
+        conceptIntuition: roadmap.conceptIntuition ?? null,
+        givenData: roadmap.givenData ?? [],
+        finalAnswer: null,
+        verificationNote: null,
+        needsDiagram: wantsVisualDiagram,
+        diagramTitle: roadmap.diagramTitle ?? roadmap.title,
+        diagramSearchQuery: roadmap.diagramSearchQuery ?? null,
+        diagramPrompt: roadmap.diagramPrompt ?? null,
+        diagramLabels: roadmap.diagramLabels ?? [],
+        diagramBlueprint: null,
+        steps: [step1Data.step],
+        workedExample: null,
+        examNotes: {
+          coreDefinition: roadmap.summary,
+          flowSummary: roadmap.steps.map((s) => s.title),
+          examAnswer: null,
+          keyFormulas: [],
+          comparisonTitle: null,
+          comparisonHeaders: [],
+          comparisonRows: [],
+          commonMistakes: [],
+          memoryTrick: null,
+          boardExamTip: null,
+        },
+        keyTerms: [],
+        quickChecks: [],
+        pacingTier: roadmap.pacingTier,
+        estimatedMinutes: roadmap.estimatedMinutes,
+        recapRows: [],
+        nextTopicSuggestion: roadmap.nextTopicSuggestion ?? null,
+      };
+
       const record: SavedLessonRecord = {
         id: recordId,
         topicQuery: clean,
         language: targetLang,
-        model: data.model,
-        plan: {
-          ...data.lesson,
-          classLevel: targetClassLevel,
-        },
+        model: step1Data.model,
+        plan: initialPlan,
         diagramUrl: null,
         diagramError: null,
-        diagramLoading: data.lesson.needsDiagram,
+        diagramLoading: wantsVisualDiagram,
         createdAt: now,
         updatedAt: now,
         starred: false,
@@ -1150,30 +2135,99 @@ export default function ClassroomPage() {
         stepDoubts: {},
       };
 
+      roadmapsRef.current = { ...roadmapsRef.current, [recordId]: roadmap };
+      setRoadmapsById((prev) => ({ ...prev, [recordId]: roadmap }));
+      historyRef.current = [record, ...historyRef.current];
       setHistory((prev) => [record, ...prev]);
       setActiveRecordId(recordId);
       setLastActiveLessonId(recordId);
-      setStageIndex(0);
-      setRevealedCount(1);
+      setActiveStepIndex(0);
+      setUnlockedStepCount(1);
+      setActiveBeatIndex(0);
+      setRevealedBeatCount(1);
       setNotesTab("notes");
       setInputMode("doubt");
+      setManualModeLock(false);
       void saveLessonRecord(record);
 
-      if (data.lesson.needsDiagram) {
-        void fetchDiagramForRecord(recordId, record.plan, clean);
+      if (wantsVisualDiagram) {
+        void fetchDiagramForRecord(recordId, initialPlan, clean);
       }
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") return;
       if (myReqId !== requestIdRef.current) return;
       setErrorInfo(copy.serverConnError);
     } finally {
-      if (myReqId === requestIdRef.current) setLoading(false);
+      if (myReqId === requestIdRef.current) {
+        setLoading(false);
+        setPlanningPhase("idle");
+      }
     }
   };
 
   askTeacherRef.current = askTeacher;
 
-  // 0ms Instant Subject Demo handoff from Home Page Preview Modal
+  const runLiveWebSearch = async (rawQuery: string) => {
+    const clean = rawQuery.trim();
+    if (!clean) return;
+
+    const latestQuota = getDailyQuotaState();
+    if (!latestQuota.canAsk) {
+      setQuota(latestQuota);
+      openPricingModal("limit");
+      return;
+    }
+
+    mic.stop();
+    stopAudio();
+    webAbortRef.current?.abort();
+    const controller = new AbortController();
+    webAbortRef.current = controller;
+
+    setDraftTopic("");
+    setAskDrawerOpen(false);
+    setErrorInfo(null);
+    setWebSearching(true);
+
+    try {
+      const res = await fetch("/api/web-search", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          query: clean,
+          classLevel: activeClass,
+          subject: displaySubject ?? "General",
+          language: activeLang,
+        }),
+      });
+      const data = (await res.json()) as
+        | ({ ok: true } & WebSearchResultState)
+        | { ok: false; message: string };
+
+      if (!res.ok || !data.ok) {
+        setToast(!data.ok ? data.message : "Live web search failed.");
+        return;
+      }
+
+      setQuota(consumeDailyDoubt());
+      setWebResult({
+        query: data.query,
+        answer: data.answer,
+        sources: data.sources,
+        searchQueries: data.searchQueries,
+        model: data.model,
+        searchedAt: data.searchedAt,
+      });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return;
+      setToast(ui.serverConnError);
+    } finally {
+      setWebSearching(false);
+    }
+  };
+
+  // Pending Demo Lesson handoff
   useEffect(() => {
     if (!historyReady || pendingDemoHandledRef.current) return;
     if (typeof window === "undefined") return;
@@ -1187,7 +2241,7 @@ export default function ClassroomPage() {
     const demo = SUBJECT_DEMOS.find((item) => item.id === demoId);
     if (!demo) return;
 
-    restoredForClassRef.current = demo.classLevel;
+    restoredForScopeRef.current = `${demo.classLevel}::${normalizeNcertSubject(demo.plan.subject)}`;
 
     const existing = historyRef.current.find((r) => r.id === demo.id);
     if (existing) {
@@ -1196,47 +2250,55 @@ export default function ClassroomPage() {
     }
 
     const now = Date.now();
-    const initialReveal =
-      demo.plan.mode === "problem" ? Math.max(1, demo.plan.steps.length) : 1;
     const topicQuery = demo.plan.problemStatement || demo.plan.title;
+    const wantsDiagram = Boolean(demo.plan.needsDiagram && !demo.plan.visualSpec);
 
     const record: SavedLessonRecord = {
       id: demo.id,
       topicQuery,
       language: "hinglish",
       model: "demo-preview",
-      plan: demo.plan,
+      plan: { ...demo.plan, needsDiagram: wantsDiagram },
       diagramUrl: null,
       diagramError: null,
-      diagramLoading: demo.plan.needsDiagram,
+      diagramLoading: wantsDiagram,
       createdAt: now,
       updatedAt: now,
       starred: false,
       lastStageIndex: 0,
-      lastRevealedCount: initialReveal,
+      lastRevealedCount: Math.max(1, demo.plan.steps.length),
       quizAnswers: {},
       stepDoubts: {},
     };
 
     suppressAutoSpeakRef.current = true;
+    lastSpokenKeyRef.current = null;
     setLanguage("hinglish");
+    historyRef.current = [record, ...historyRef.current];
     setHistory((prev) => [record, ...prev]);
     setActiveRecordId(record.id);
     setLastActiveLessonId(record.id);
-    setStageIndex(0);
-    setRevealedCount(initialReveal);
+    setActiveStepIndex(0);
+    setUnlockedStepCount(Math.max(1, demo.plan.steps.length));
+    setActiveBeatIndex(0);
+    setRevealedBeatCount(
+      demo.plan.steps[0]
+        ? getStepBeats(demo.plan.steps[0], "hinglish").length
+        : 1
+    );
     setQuizAnswers({});
-    setProblemQuizOpen(false);
+    setWrapupUnlocked(false);
     setNotesTab("notes");
     setInputMode("doubt");
+    setManualModeLock(false);
     void saveLessonRecord(record);
 
-    if (demo.plan.needsDiagram) {
+    if (wantsDiagram) {
       void fetchDiagramForRecord(record.id, demo.plan, topicQuery);
     }
   }, [historyReady, openSavedRecord, fetchDiagramForRecord, setLanguage]);
 
-  // Auto-run scanned or spoken question handed off from Home Page
+  // Pending Photo Scan handoff
   useEffect(() => {
     if (!historyReady || pendingScanHandledRef.current) return;
     if (typeof window === "undefined") return;
@@ -1252,14 +2314,20 @@ export default function ClassroomPage() {
   const handleClassroomScanConfirm = (payload: ScanConfirmPayload) => {
     stopAudio();
     mic.stop();
-    if (payload.detectedClass) {
-      restoredForClassRef.current = payload.detectedClass;
-      setSelectedClass(payload.detectedClass);
-    }
+    const targetClass = payload.detectedClass ?? activeClass;
+    const targetSub =
+      payload.detectedSubject && payload.detectedSubject !== "General"
+        ? payload.detectedSubject
+        : displaySubject;
+
+    restoredForScopeRef.current = `${targetClass}::${normalizeNcertSubject(targetSub)}`;
+
+    if (payload.detectedClass) setSelectedClass(payload.detectedClass);
     if (payload.detectedSubject && payload.detectedSubject !== "General") {
       setSelectedSubject(payload.detectedSubject);
     }
     setInputMode("new");
+    setManualModeLock(false);
     void askTeacher(payload.text, activeLang, false, {
       classLevel: payload.detectedClass ?? undefined,
       subject:
@@ -1388,11 +2456,19 @@ export default function ClassroomPage() {
     const clean = rawQuestion.trim();
     if (!clean || !activeRecord || !activePlan || !activeSpokenStep) return;
 
+    const latestQuota = getDailyQuotaState();
+    if (!latestQuota.canAsk) {
+      setQuota(latestQuota);
+      openPricingModal("limit");
+      return;
+    }
+
     mic.stop();
     const targetRecordId = activeRecord.id;
     const stepNum = activeSpokenStep.stepNumber;
     stopAudio();
     setDraftTopic("");
+    setManualModeLock(false);
     setDoubtLoadingQ(clean);
 
     try {
@@ -1416,6 +2492,8 @@ export default function ClassroomPage() {
         setToast(!data.ok ? data.message : ui.doubtFail);
         return;
       }
+
+      setQuota(consumeDailyDoubt());
 
       const newDoubt: StepDoubtItem = {
         id: `d_${Date.now().toString(36)}`,
@@ -1487,15 +2565,19 @@ export default function ClassroomPage() {
     setHistory((prev) => prev.filter((r) => r.id !== id));
     if (activeRecordId === id) {
       stopAudio();
+      lastSpokenKeyRef.current = null;
       setTestOpen(false);
+      setFlashcardsOpen(false);
+      setMistakesOpen(false);
+      setAskDrawerOpen(false);
       setActiveRecordId(null);
       setLastActiveLessonId(null);
       setInputMode("new");
+      setManualModeLock(false);
     }
     setToast(ui.deletedToast);
   };
 
-  // Clear ONLY unstarred lessons belonging to the current class
   const handleClearUnstarred = () => {
     const toRemoveIds = new Set(
       classHistory.filter((r) => !r.starred).map((r) => r.id)
@@ -1510,10 +2592,15 @@ export default function ClassroomPage() {
 
     if (activeRecordId && toRemoveIds.has(activeRecordId)) {
       stopAudio();
+      lastSpokenKeyRef.current = null;
       setTestOpen(false);
+      setFlashcardsOpen(false);
+      setMistakesOpen(false);
+      setAskDrawerOpen(false);
       setActiveRecordId(null);
       setLastActiveLessonId(null);
       setInputMode("new");
+      setManualModeLock(false);
     }
     setToast(ui.clearedToast);
   };
@@ -1521,15 +2608,27 @@ export default function ClassroomPage() {
   const handleStartNewTopic = () => {
     stopAudio();
     mic.stop();
+    lastSpokenKeyRef.current = null;
     setTestOpen(false);
+    setFlashcardsOpen(false);
+    setMistakesOpen(false);
+    setTimetableOpen(false);
+    setAskDrawerOpen(false);
+    setPlanMenuOpen(false);
+    setWebResult(null);
     setActiveRecordId(null);
     setLastActiveLessonId(null);
     setErrorInfo(null);
-    setStageIndex(0);
-    setRevealedCount(1);
+    setActiveStepIndex(0);
+    setUnlockedStepCount(1);
+    setActiveBeatIndex(0);
+    setRevealedBeatCount(1);
+    setWrapupUnlocked(false);
+    setLessonFinished(false);
+    setViewMode("board");
     setQuizAnswers({});
-    setProblemQuizOpen(false);
     setInputMode("new");
+    setManualModeLock(false);
     window.setTimeout(() => promptInputRef.current?.focus(), 60);
   };
 
@@ -1537,12 +2636,16 @@ export default function ClassroomPage() {
     if (nextLang === activeLang) return;
     stopAudio();
     mic.stop();
+    lastSpokenKeyRef.current = null;
     setTestOpen(false);
+    setFlashcardsOpen(false);
+    setMistakesOpen(false);
     setLanguage(nextLang);
     if (!activeRecord || loading) return;
 
-    const cachedRec = classHistory.find(
+    const cachedRec = historyRef.current.find(
       (rec) =>
+        rec.plan.classLevel === activeRecord.plan.classLevel &&
         normalizeTopicKey(rec.topicQuery) ===
           normalizeTopicKey(activeRecord.topicQuery) &&
         rec.language === nextLang
@@ -1551,39 +2654,61 @@ export default function ClassroomPage() {
       openSavedRecord(cachedRec, false);
       return;
     }
-    void askTeacher(activeRecord.topicQuery, nextLang, true);
+    void askTeacher(activeRecord.topicQuery, nextLang, true, {
+      classLevel: activeRecord.plan.classLevel,
+      subject: activeRecord.plan.subject,
+    });
   };
 
-  const speakSpecificStep = (stepNumber: number) => {
+  const handlePlayBeat = (stepIdx: number, beatIdx: number) => {
     if (!activePlan || !activeRecordId || !activeRecord) return;
-    const step = activePlan.steps.find((s) => s.stepNumber === stepNumber);
-    if (!step) return;
     mic.stop();
+    clearAutoAdvance();
     setVoiceOn(true);
+
+    if (stepIdx !== activeStepIndex || wrapupUnlocked) {
+      void navigateToStep(stepIdx, beatIdx, true);
+      return;
+    }
+
+    const beat = activeStepBeats[beatIdx];
+    if (!beat) return;
+    const lang = activeRecord.language;
+    const speakKey = `${activeRecordId}-${beat.beatId}-${teacherId}-${lang}`;
+    lastSpokenKeyRef.current = speakKey;
+    setActiveBeatIndex(beatIdx);
+    setRevealedBeatCount((prev) => Math.max(prev, beatIdx + 1));
+
     const script =
-      activeRecord.language === "hinglish"
-        ? step.voiceScript || step.speech
-        : step.speech;
-    void speakText(
-      script,
-      `${activeRecordId}-${step.stepNumber}-${teacherId}-${activeRecord.language}`,
-      activeRecord.language
-    );
+      lang === "hinglish" ? beat.voiceScript || beat.speech : beat.speech;
+    void speakText(script, speakKey, lang, () => onBeatEndedRef.current());
   };
 
-  const handleStepAudioButton = () => {
-    if (!activeSpokenStep) return;
-    if (isSpeaking) stopAudio();
-    else speakSpecificStep(activeSpokenStep.stepNumber);
+  const handleTogglePlayPause = () => {
+    if (!activeBeat || !activeRecordId || !activeRecord) return;
+    if (isSpeaking) {
+      stopAudio();
+      return;
+    }
+    setVoiceOn(true);
+    const lang = activeRecord.language;
+    const speakKey = `${activeRecordId}-${activeBeat.beatId}-${teacherId}-${lang}`;
+    lastSpokenKeyRef.current = speakKey;
+    const script =
+      lang === "hinglish"
+        ? activeBeat.voiceScript || activeBeat.speech
+        : activeBeat.speech;
+    void speakText(script, speakKey, lang, () => onBeatEndedRef.current());
   };
 
   const handleToggleVoice = () => {
     if (voiceOn) {
       stopAudio();
+      lastSpokenKeyRef.current = null;
       setVoiceOn(false);
     } else {
+      lastSpokenKeyRef.current = null;
       setVoiceOn(true);
-      if (activeSpokenStep) speakSpecificStep(activeSpokenStep.stepNumber);
     }
   };
 
@@ -1599,139 +2724,109 @@ export default function ClassroomPage() {
     }
   };
 
-  const getNextConceptLabel = () => {
-    if (isConceptStepStage) {
-      if (stageIndex < stepCount - 1) return ui.nextStepBtn;
-      if (hasWorked) return ui.toExampleBtn;
-      return quizCount > 0 ? ui.toQuizBtn : ui.finishBtn;
+  const handlePrevAction = () => {
+    clearAutoAdvance();
+    if (wrapupUnlocked) {
+      setWrapupUnlocked(false);
+      return;
     }
-    if (isWorkedStage) return quizCount > 0 ? ui.toQuizBtn : ui.finishBtn;
-    if (isConceptQuizStage) {
-      return stageIndex < totalConceptStages - 1 ? ui.nextQBtn : ui.finishBtn;
+    if (activeBeatIndex > 0) {
+      lastSpokenKeyRef.current = null;
+      setActiveBeatIndex((p) => p - 1);
+      return;
     }
-    return ui.nextStepBtn;
+    if (activeStepIndex > 0) {
+      void navigateToStep(activeStepIndex - 1, 0, true);
+    }
   };
 
-  const handleNextConceptStage = () => {
-    if (stageIndex < totalConceptStages - 1) {
-      setStageIndex((p) => p + 1);
-    } else {
+  const handleNextAction = () => {
+    clearAutoAdvance();
+    if (wrapupUnlocked) {
       stopAudio();
       setNotesOpen(true);
+      return;
+    }
+    if (activeBeatIndex + 1 < activeStepBeats.length) {
+      const nextB = activeBeatIndex + 1;
+      lastSpokenKeyRef.current = null;
+      setActiveBeatIndex(nextB);
+      setRevealedBeatCount((prev) => Math.max(prev, nextB + 1));
+      return;
+    }
+    if (activeStepIndex + 1 < totalPlannedSteps) {
+      void navigateToStep(activeStepIndex + 1, 0, true);
+      return;
+    }
+    openWrapupSection();
+  };
+
+  const handleSelectQuizOption = (quizIdx: number, optionIdx: number) => {
+    const alreadyAnswered = quizAnswers[quizIdx] !== undefined;
+    setQuizAnswers((prev) => ({ ...prev, [quizIdx]: optionIdx }));
+
+    if (!activePlan || !activeRecord) return;
+    const qc = activePlan.quickChecks[quizIdx];
+    if (!qc) return;
+
+    const isCorrect = optionIdx === qc.answerIndex;
+
+    if (!alreadyAnswered && !isCorrect) {
+      setMistakes(
+        recordMistake({
+          classLevel: activePlan.classLevel,
+          subject: activePlan.subject,
+          lessonTitle: activePlan.title,
+          topicQuery: activeRecord.topicQuery,
+          question: qc.question,
+          options: qc.options,
+          correctIndex: qc.answerIndex,
+          lastWrongIndex: optionIdx,
+          explanation: qc.explanation,
+        })
+      );
+      setToast(
+        activeLang === "hindi"
+          ? "गलत प्रश्न Mistake Notebook में सेव हो गया।"
+          : activeLang === "english"
+            ? "Saved to Mistake Notebook for revision."
+            : "Mistake Notebook me save ho gaya — baad me revise karna!"
+      );
+    }
+
+    if (voiceOn) {
+      const prefix = isCorrect ? ui.correctPrefix : ui.wrongPrefix;
+      const feedback = `${prefix}${qc.explanation}`;
+      void speakText(
+        feedback,
+        `${activeRecord.id}-quiz-${quizIdx}-${optionIdx}-${teacherId}-${activeRecord.language}`,
+        activeRecord.language
+      );
     }
   };
 
   const handlePromptSubmit = () => {
-    if (!draftTopic.trim() || loading || Boolean(doubtLoadingQ)) return;
+    if (!draftTopic.trim() || loading || webSearching || Boolean(doubtLoadingQ))
+      return;
+    clearAutoAdvance();
     mic.stop();
-    if (effectiveInputMode === "doubt") {
+
+    if (willRunWebSearch) {
+      setManualModeLock(false);
+      void runLiveWebSearch(draftTopic);
+      return;
+    }
+
+    const shouldAskDoubt =
+      effectiveInputMode === "doubt" &&
+      (manualModeLock || !looksLikeNewTopicOrQuestion(draftTopic, activePlan));
+    setManualModeLock(false);
+    if (shouldAskDoubt) {
       void handleAskStepDoubt(draftTopic);
     } else {
       void askTeacher(draftTopic);
     }
   };
-
-  const renderVoiceBar = () => (
-    <div className="flex flex-wrap items-center gap-1 rounded-full border border-paper-line bg-white px-2 py-1 shadow-2xs">
-      <button
-        type="button"
-        onClick={() => {
-          stopAudio();
-          setTeacherId(teacherId === "aarav" ? "ananya" : "aarav");
-        }}
-        className="flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-bold text-ink hover:bg-paper"
-      >
-        <span className="h-2 w-2 rounded-full bg-emerald-500" />
-        {teacherDisplayName}
-      </button>
-
-      {activeSpokenStep && (
-        <button
-          type="button"
-          onClick={handleStepAudioButton}
-          className={cn(
-            "inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold transition",
-            autoplayBlocked
-              ? "animate-pulse bg-highlight text-ink"
-              : isSpeaking
-                ? "bg-accent text-white"
-                : "bg-ink text-paper hover:bg-ink/90"
-          )}
-        >
-          {voiceLoading ? (
-            <Loader2 className="h-3 w-3 animate-spin" />
-          ) : isSpeaking ? (
-            <Pause className="h-3 w-3" />
-          ) : (
-            <Play className="h-3 w-3" />
-          )}
-          {voiceLoading
-            ? ui.loadingVoice
-            : isSpeaking
-              ? ui.stopVoice
-              : autoplayBlocked
-                ? ui.tapToHear
-                : ui.hearStep}
-        </button>
-      )}
-
-      <button
-        type="button"
-        onClick={() => {
-          const next = !autoAdvance;
-          setAutoAdvance(next);
-          if (next && !isSpeaking && !voiceLoading) advanceContinuousFlow();
-          else if (!next) clearAutoAdvance();
-        }}
-        className={cn(
-          "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold transition",
-          autoAdvance
-            ? "bg-highlight/80 text-ink"
-            : "text-ink-muted hover:bg-paper hover:text-ink"
-        )}
-      >
-        <FastForward className="h-3 w-3" />
-        <span className="hidden sm:inline">
-          {autoAdvance ? ui.autoOn : ui.autoOff}
-        </span>
-      </button>
-
-      <button
-        type="button"
-        onClick={handleToggleVoice}
-        className="inline-flex h-6 w-6 items-center justify-center rounded-full text-ink-muted hover:bg-paper hover:text-ink"
-        aria-label={voiceOn ? ui.voiceOn : ui.voiceOff}
-      >
-        {voiceOn ? (
-          <Volume2 className="h-3.5 w-3.5 text-ink" />
-        ) : (
-          <VolumeX className="h-3.5 w-3.5" />
-        )}
-      </button>
-
-      <div className="hidden items-center border-l border-paper-line pl-1 sm:flex">
-        {SPEED_OPTIONS.map((sp) => (
-          <button
-            key={sp}
-            type="button"
-            onClick={() => setPlaybackRate(sp)}
-            className={cn(
-              "rounded-full px-1.5 py-0.5 text-[10px] font-bold transition",
-              playbackRate === sp
-                ? "bg-ink text-paper"
-                : "text-ink-muted hover:text-ink"
-            )}
-          >
-            {sp}x
-          </button>
-        ))}
-      </div>
-    </div>
-  );
-
-  const showSplitLayout = Boolean(
-    activePlan && !isProblemMode && activePlan.needsDiagram
-  );
 
   const showSyllabusBanner = Boolean(
     !loading &&
@@ -1741,1414 +2836,1277 @@ export default function ClassroomPage() {
       dismissedSyllabusId !== activeRecord.id
   );
 
-  const currentConceptStepDoubts =
+  const currentStepDoubts =
     activeRecord && activeSpokenStep
       ? activeRecord.stepDoubts?.[activeSpokenStep.stepNumber] ?? []
       : [];
 
-  const contentWidthClass = showSplitLayout
-    ? "max-w-6xl"
-    : isProblemMode
-      ? "max-w-5xl"
-      : "max-w-3xl";
+  const planStepsList = useMemo(() => {
+    if (!activePlan) return [];
+    const total = Math.max(
+      activePlan.steps.length,
+      activeRoadmap?.steps.length ?? 0
+    );
+    return Array.from({ length: total }, (_, idx) => {
+      const loaded = activePlan.steps[idx];
+      const outline = activeRoadmap?.steps[idx];
+      return {
+        idx,
+        num: idx + 1,
+        title: loaded?.title ?? outline?.title ?? `Step ${idx + 1}`,
+        done: wrapupUnlocked || idx < activeStepIndex,
+        current: !wrapupUnlocked && idx === activeStepIndex,
+      };
+    });
+  }, [activePlan, activeRoadmap, activeStepIndex, wrapupUnlocked]);
 
-  return (
-    <div className="flex min-h-dvh w-full flex-col bg-paper text-ink">
-      {/* Slim Top Header */}
-      <header className="sticky top-0 z-30 flex h-14 w-full items-center justify-between gap-2 border-b border-paper-line bg-paper/95 px-4 backdrop-blur-md sm:px-6 lg:px-8">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <Link
-            href="/"
-            onClick={() => {
-              stopAudio();
-              mic.stop();
-            }}
-            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-paper-line bg-white text-ink hover:border-ink"
-            aria-label="Back to home"
-          >
-            <ArrowLeft className="h-4 w-4" />
-          </Link>
-          <CracklyLogo size="sm" animate={false} className="shrink-0" />
-          <span className="hidden truncate text-xs font-medium text-ink-muted md:inline">
-            {displayClass ? `Class ${displayClass}` : "Class 10"}
-            {streamInfo ? ` • ${streamInfo.shortLabel}` : ""}
-            {displaySubject ? ` • ${displaySubject}` : ""}
-          </span>
-        </div>
+  const progressPct = useMemo(() => {
+    if (!activePlan || totalPlannedSteps === 0) return 0;
+    if (wrapupUnlocked || lessonFinished) return 100;
+    const stepFrac = activeStepIndex / totalPlannedSteps;
+    const beatFrac =
+      activeStepBeats.length > 0
+        ? (activeBeatIndex + 1) / (activeStepBeats.length * totalPlannedSteps)
+        : 0;
+    return Math.min(99, Math.round((stepFrac + beatFrac) * 100));
+  }, [
+    activePlan,
+    totalPlannedSteps,
+    wrapupUnlocked,
+    lessonFinished,
+    activeStepIndex,
+    activeBeatIndex,
+    activeStepBeats.length,
+  ]);
 
-        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-          {activePlan && (
-            <button
-              type="button"
-              onClick={handleStartNewTopic}
-              className="inline-flex h-8 items-center gap-1 rounded-full border border-paper-line bg-white px-2.5 text-xs font-bold text-ink hover:border-ink"
-              title="Start new topic"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">{ui.newTopicBtn}</span>
-            </button>
+  const liveCaptionText = activeBeat
+    ? activeBeat.speech
+    : activeSpokenStep?.speech ?? "";
+
+  const renderPromptBar = (compact = false) => (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        handlePromptSubmit();
+      }}
+      className={cn(
+        "min-w-0 rounded-2xl border bg-white transition",
+        compact ? "px-3 py-2" : "px-3.5 py-2.5 shadow-sm",
+        mic.listening
+          ? "border-rose-500 ring-2 ring-rose-100"
+          : willRunWebSearch
+            ? "border-blue-600 ring-2 ring-blue-100"
+            : "border-slate-300 focus-within:border-blue-600"
+      )}
+    >
+      <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+        <textarea
+          ref={promptInputRef}
+          rows={1}
+          value={draftTopic}
+          disabled={loading || webSearching || Boolean(doubtLoadingQ)}
+          onChange={(e) => {
+            const nextVal = e.target.value;
+            setDraftTopic(nextVal);
+            if (!nextVal.trim()) setManualModeLock(false);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              handlePromptSubmit();
+            }
+          }}
+          placeholder={
+            mic.listening
+              ? ui.listeningPlaceholder
+              : willRunWebSearch
+                ? ui.webPlaceholder
+                : effectiveInputMode === "doubt"
+                  ? ui.doubtPlaceholder
+                  : ui.inputPlaceholder
+          }
+          className="max-h-28 min-h-8 min-w-0 flex-1 resize-none bg-transparent px-1 py-1 text-[14px] font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none disabled:opacity-60"
+        />
+
+        <button
+          type="button"
+          disabled={loading || webSearching || Boolean(doubtLoadingQ)}
+          onClick={handleToggleMic}
+          title={ui.micBtn}
+          aria-label={ui.micBtn}
+          className={cn(
+            "inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition",
+            mic.listening
+              ? "animate-pulse bg-rose-500 text-white"
+              : "text-slate-600 hover:bg-slate-100 hover:text-slate-950"
           )}
+        >
+          {mic.listening ? (
+            <Square className="h-3.5 w-3.5 fill-current" />
+          ) : (
+            <Mic className="h-4 w-4" />
+          )}
+        </button>
 
-          <div className="flex items-center rounded-full border border-paper-line bg-white p-0.5">
-            {LANGUAGE_OPTIONS.map((lang) => (
-              <button
-                key={lang.id}
-                type="button"
-                disabled={loading}
-                onClick={() => handleLanguageChange(lang.id)}
-                className={cn(
-                  "whitespace-nowrap rounded-full px-2 py-1 text-[11px] font-bold transition disabled:opacity-50 sm:px-2.5",
-                  activeLang === lang.id
-                    ? "bg-ink text-paper"
-                    : "text-ink-muted hover:text-ink"
-                )}
-              >
-                {lang.label}
-              </button>
-            ))}
-          </div>
+        <button
+          type="submit"
+          disabled={
+            !draftTopic.trim() ||
+            loading ||
+            webSearching ||
+            Boolean(doubtLoadingQ)
+          }
+          className={cn(
+            "inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-extrabold transition sm:px-3.5",
+            draftTopic.trim() && !loading && !webSearching && !doubtLoadingQ
+              ? "bg-blue-600 text-white hover:bg-blue-700"
+              : "cursor-not-allowed bg-slate-200 text-slate-500"
+          )}
+        >
+          {loading || webSearching || Boolean(doubtLoadingQ) ? (
+            <Loader2 className="h-4 w-4 animate-spin" />
+          ) : (
+            <Send className="h-3.5 w-3.5" />
+          )}
+          {!compact && (
+            <span className="hidden sm:inline">
+              {willRunWebSearch
+                ? ui.webSearchAction
+                : effectiveInputMode === "doubt"
+                  ? ui.askDoubtBtn
+                  : ui.teachBtn}
+            </span>
+          )}
+        </button>
+      </div>
 
+      <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-2">
+        <button
+          type="button"
+          disabled={loading || webSearching || Boolean(doubtLoadingQ)}
+          onClick={() => {
+            mic.stop();
+            setScanOpen(true);
+          }}
+          className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-[11px] font-bold text-slate-700 hover:border-slate-900 hover:text-slate-950"
+        >
+          <Camera className="h-3.5 w-3.5 text-blue-600" />
+          <span>{ui.scanPhotoBtn}</span>
+        </button>
+
+        <button
+          type="button"
+          disabled={loading || webSearching || Boolean(doubtLoadingQ)}
+          onClick={() => {
+            setWebSearchMode((prev) => !prev);
+            promptInputRef.current?.focus();
+          }}
+          className={cn(
+            "inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-bold transition",
+            willRunWebSearch
+              ? "border-blue-600 bg-blue-600 text-white"
+              : "border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-900 hover:text-slate-950"
+          )}
+        >
+          <Globe className="h-3.5 w-3.5" />
+          <span>{autoDetectedWebQuery ? "Auto: Web" : "Web"}</span>
+        </button>
+
+        {activePlan && activeSpokenStep && !loading && !willRunWebSearch && (
           <button
             type="button"
-            onClick={() => setHistoryOpen(true)}
-            className="inline-flex h-8 items-center gap-1.5 rounded-full border border-paper-line bg-white px-2.5 text-xs font-bold text-ink transition hover:border-ink sm:px-3"
+            onClick={() => {
+              const nextMode =
+                effectiveInputMode === "doubt" ? "new" : "doubt";
+              setInputMode(nextMode);
+              setManualModeLock(true);
+              promptInputRef.current?.focus();
+            }}
+            className={cn(
+              "inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-bold transition",
+              effectiveInputMode === "doubt"
+                ? "border-blue-200 bg-blue-50 text-blue-700"
+                : "border-slate-200 bg-slate-50 text-slate-700"
+            )}
           >
-            <History className="h-3.5 w-3.5 text-accent" />
-            <span className="hidden md:inline">{ui.historyBtn}</span>
-            {classHistory.length > 0 && (
-              <span className="rounded-full bg-paper px-1.5 py-0.5 text-[10px] font-extrabold text-ink">
-                {classHistory.length}
-              </span>
+            {effectiveInputMode === "doubt" ? (
+              <>
+                <MessageCircleQuestion className="h-3.5 w-3.5" />
+                <span>Step {activeSpokenStep.stepNumber}</span>
+              </>
+            ) : (
+              <>
+                <Plus className="h-3.5 w-3.5" />
+                <span>
+                  {autoDetectedNewTopic ? "Auto: New" : ui.modeNewTopic}
+                </span>
+              </>
             )}
           </button>
+        )}
+      </div>
+    </form>
+  );
+
+  return (
+    <div
+      className="flex min-h-dvh w-full flex-col overflow-x-clip bg-[#F8FAFC] text-slate-900"
+      style={{
+        backgroundImage: "radial-gradient(#CBD5E1 0.9px, transparent 0.9px)",
+        backgroundSize: "24px 24px",
+      }}
+    >
+      {/* =====================================================================
+          ULTRA-CLEAN SINGLE-ROW TOP HEADER (NO DUPLICATE CONTROLS)
+      ===================================================================== */}
+      <header className="sticky top-0 z-30 flex h-14 w-full items-center justify-between gap-2 border-b border-slate-200/90 bg-white/95 px-3 backdrop-blur-md sm:px-5">
+        {/* Left: Back + Brand + Compact Lesson Plan Pill */}
+        <div className="relative flex min-w-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={handleBackNavigation}
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-700 transition hover:border-slate-900 hover:text-slate-950"
+            aria-label="Go back"
+            title="Back"
+          >
+            <ArrowLeft className="h-4 w-4" />
+          </button>
+
+          <CracklyLogo size="sm" animate={false} className="shrink-0" />
 
           {activePlan && !loading && (
             <button
               type="button"
-              onClick={handleOpenPracticeTest}
-              className="inline-flex h-8 items-center gap-1.5 rounded-full border border-ink/25 bg-white px-2.5 text-xs font-bold text-ink transition hover:border-ink hover:bg-highlight/50 sm:px-3"
-              title={ui.practiceTestBtn}
+              onClick={() => setPlanMenuOpen((p) => !p)}
+              className="flex min-w-0 max-w-[200px] items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-left text-xs transition hover:border-slate-400 sm:max-w-[340px]"
             >
-              <Trophy className="h-3.5 w-3.5 text-amber-600" />
-              <span className="hidden md:inline">{ui.practiceTestBtn}</span>
+              <span className="shrink-0 rounded-full bg-blue-600 px-1.5 py-0.5 text-[10px] font-black text-white">
+                {progressPct}%
+              </span>
+              <span className="min-w-0 flex-1 truncate font-bold text-slate-900">
+                <MathText text={activePlan.title} />
+              </span>
+              {estimatedDurationLabel && (
+                <span className="hidden shrink-0 text-[11px] font-medium text-slate-500 md:inline">
+                  {estimatedDurationLabel}
+                </span>
+              )}
+              <ChevronDown
+                className={cn(
+                  "h-3.5 w-3.5 shrink-0 text-slate-500 transition",
+                  planMenuOpen && "rotate-180"
+                )}
+              />
             </button>
+          )}
+
+          {/* Compact Lesson Plan Popover */}
+          <AnimatePresence>
+            {planMenuOpen && activePlan && (
+              <motion.div
+                initial={{ opacity: 0, y: -6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                className="absolute left-0 top-12 z-50 w-72 overflow-hidden rounded-2xl border border-slate-200 bg-white p-2 shadow-xl sm:w-80"
+              >
+                <div className="flex items-center justify-between px-3 py-2 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  <span>Lesson Plan</span>
+                  <span className="text-slate-600">
+                    {wrapupUnlocked
+                      ? `${totalPlannedSteps}/${totalPlannedSteps}`
+                      : `${activeStepIndex + 1}/${totalPlannedSteps}`}
+                  </span>
+                </div>
+                <div className="max-h-72 space-y-0.5 overflow-y-auto">
+                  {planStepsList.map((item) => (
+                    <button
+                      key={item.num}
+                      type="button"
+                      onClick={() => {
+                        setPlanMenuOpen(false);
+                        setViewMode("board");
+                        void navigateToStep(item.idx, 0, true);
+                      }}
+                      className={cn(
+                        "flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold transition",
+                        item.current
+                          ? "bg-blue-50 font-bold text-blue-900"
+                          : "text-slate-700 hover:bg-slate-50"
+                      )}
+                    >
+                      <span
+                        className={cn(
+                          "inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-bold",
+                          item.done
+                            ? "bg-emerald-600 text-white"
+                            : item.current
+                              ? "bg-blue-600 text-white"
+                              : "bg-slate-100 text-slate-500"
+                        )}
+                      >
+                        {item.done ? (
+                          <Check className="h-3 w-3 stroke-[3]" />
+                        ) : (
+                          item.num
+                        )}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate">
+                        <MathText text={item.title} />
+                      </span>
+                    </button>
+                  ))}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPlanMenuOpen(false);
+                      setViewMode("board");
+                      openWrapupSection();
+                    }}
+                    className={cn(
+                      "flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold transition",
+                      wrapupUnlocked
+                        ? "bg-amber-50 font-bold text-amber-950"
+                        : "text-slate-700 hover:bg-slate-50"
+                    )}
+                  >
+                    <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-amber-200 text-amber-950">
+                      <Sparkles className="h-3 w-3" />
+                    </span>
+                    <span>{ui.toQuizBtn}</span>
+                  </button>
+                </div>
+
+                <div className="mt-1.5 flex items-center justify-between border-t border-slate-100 px-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPlanMenuOpen(false);
+                      handleStartNewTopic();
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-bold text-blue-600 hover:bg-blue-50"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>{ui.newTopicBtn} Topic</span>
+                  </button>
+
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleStar(activeRecord!.id)}
+                      className={cn(
+                        "inline-flex h-7 w-7 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100",
+                        activeRecord?.starred && "text-amber-500"
+                      )}
+                      title="Star lesson"
+                    >
+                      <Star
+                        className={cn(
+                          "h-3.5 w-3.5",
+                          activeRecord?.starred && "fill-current"
+                        )}
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPlanMenuOpen(false);
+                        void askTeacher(
+                          activeRecord!.topicQuery,
+                          activeLang,
+                          true,
+                          {
+                            classLevel: activePlan.classLevel,
+                            subject: activePlan.subject,
+                          }
+                        );
+                      }}
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
+                      title="Regenerate lesson"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+
+        {/* Right: Clean Classroom Mode Pills + Utilities */}
+        <div className="flex shrink-0 items-center gap-1.5">
+          {activePlan && !loading && (
+            <div className="flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 p-0.5">
+              <button
+                type="button"
+                onClick={() => setNotesOpen(true)}
+                className="inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-xs font-bold text-slate-700 transition hover:bg-white hover:text-slate-950"
+                title="Revision Notes & PDF"
+              >
+                <Download className="h-3.5 w-3.5 text-blue-600" />
+                <span className="hidden md:inline">{ui.notesBtn}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  setViewMode((prev) => (prev === "focus" ? "board" : "focus"))
+                }
+                className={cn(
+                  "inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-xs font-bold transition",
+                  viewMode === "focus"
+                    ? "bg-slate-950 text-white"
+                    : "text-slate-700 hover:bg-white hover:text-slate-950"
+                )}
+                title="Focus Mode"
+              >
+                {viewMode === "focus" ? (
+                  <Minimize2 className="h-3.5 w-3.5" />
+                ) : (
+                  <Maximize2 className="h-3.5 w-3.5" />
+                )}
+                <span className="hidden md:inline">{ui.focusBtn}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  setViewMode((prev) =>
+                    prev === "overview" ? "board" : "overview"
+                  )
+                }
+                className={cn(
+                  "inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-xs font-bold transition",
+                  viewMode === "overview"
+                    ? "bg-slate-950 text-white"
+                    : "text-slate-700 hover:bg-white hover:text-slate-950"
+                )}
+                title="Lesson Overview"
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+                <span className="hidden md:inline">{ui.overviewBtn}</span>
+              </button>
+
+              {!wrapupUnlocked && (
+                <button
+                  type="button"
+                  onClick={openWrapupSection}
+                  className="inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-xs font-bold text-slate-700 transition hover:bg-white hover:text-emerald-700"
+                  title="Finish & Recap"
+                >
+                  <Flag className="h-3.5 w-3.5 text-emerald-600" />
+                  <span className="hidden lg:inline">{ui.finishLessonBtn}</span>
+                </button>
+              )}
+            </div>
           )}
 
           <button
             type="button"
-            onClick={() => setNotesOpen(true)}
-            className={cn(
-              "inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-bold transition",
-              activePlan
-                ? "border-ink bg-highlight text-ink hover:brightness-95"
-                : "border-paper-line bg-white text-ink-muted hover:border-ink hover:text-ink"
-            )}
+            onClick={() => setHistoryOpen(true)}
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-700 transition hover:border-slate-900 hover:text-slate-950"
+            title={`${ui.historyBtn} (${classHistory.length})`}
+            aria-label={ui.historyBtn}
           >
-            <NotebookPen className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">{ui.notesBtn}</span>
+            <History className="h-4 w-4" />
           </button>
+
+          <AuthButton
+            redirectTo={`/classroom/${activeRecord?.id ?? "session"}`}
+          />
+
+          <HeaderMenu
+            activeLang={activeLang}
+            loading={loading || webSearching}
+            mounted={mounted}
+            quota={quota}
+            hasActivePlan={Boolean(activePlan)}
+            practiceTestLabel={ui.practiceTestBtn}
+            mistakeCount={mistakes.length}
+            timetableProgress={timetableProgress}
+            onLanguageChange={handleLanguageChange}
+            onOpenPricing={() => openPricingModal("upgrade")}
+            onOpenPracticeTest={handleOpenPracticeTest}
+            onOpenFlashcards={() => {
+              stopAudio();
+              mic.stop();
+              setFlashcardsOpen(true);
+            }}
+            onOpenMistakes={() => {
+              stopAudio();
+              mic.stop();
+              setMistakesOpen(true);
+            }}
+            onOpenTimetable={() => {
+              stopAudio();
+              mic.stop();
+              setTimetableOpen(true);
+            }}
+          />
         </div>
       </header>
 
-      {/* Thin Progress Line */}
-      {activePlan && !loading && (
-        <div className="sticky top-14 z-20 h-0.5 w-full bg-paper-line/60">
-          <div
-            className="h-full bg-ink transition-all duration-300"
-            style={{ width: `${progressPct}%` }}
+      {/* =====================================================================
+          MAIN WORKSPACE (CALM CENTERED DOTTED NOTEBOOK)
+      ===================================================================== */}
+      <main
+        className="mx-auto flex w-full max-w-5xl flex-1 flex-col px-3 py-5 sm:px-6 sm:py-7"
+        onClick={() => {
+          if (planMenuOpen) setPlanMenuOpen(false);
+        }}
+      >
+        {/* Web Search Loading */}
+        {webSearching && (
+          <div className="mx-auto mb-4 flex w-full max-w-[780px] items-center justify-between gap-3 rounded-2xl border border-blue-200 bg-blue-50 px-4 py-3">
+            <div className="flex items-center gap-2.5">
+              <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
+              <span className="text-sm font-bold text-slate-900">
+                {ui.webSearching}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="font-mono text-xs text-slate-600">
+                {elapsedSec}s
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  webAbortRef.current?.abort();
+                  setWebSearching(false);
+                }}
+                className="rounded-full border border-slate-300 bg-white px-3 py-0.5 text-xs font-bold text-slate-900"
+              >
+                {ui.cancel}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Web Search Result */}
+        <AnimatePresence>
+          {webResult && !webSearching && (
+            <motion.section
+              initial={{ opacity: 0, y: -6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              className="mx-auto mb-5 w-full max-w-[780px] overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50 px-5 py-3">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-blue-600 px-2.5 py-0.5 text-[11px] font-bold text-white">
+                    <Globe className="h-3 w-3" />
+                    {ui.webBadge}
+                  </span>
+                  <p className="truncate text-sm font-bold text-slate-900">
+                    {webResult.query}
+                  </p>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const q = webResult.query;
+                      setWebSearchMode(false);
+                      void askTeacher(q);
+                    }}
+                    className="inline-flex h-8 items-center gap-1 rounded-full bg-amber-300 px-3 text-xs font-extrabold text-slate-950 hover:bg-amber-400"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    <span>{ui.webConvertLesson}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setWebResult(null)}
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 hover:text-slate-950"
+                    aria-label="Close web answer"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="px-5 py-4">
+                <FormattedWebAnswer text={webResult.answer} />
+                {webResult.sources.length > 0 && (
+                  <div className="mt-4 border-t border-slate-100 pt-3">
+                    <p className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-400">
+                      {ui.webSources} ({webResult.sources.length})
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {webResult.sources.map((src, idx) => (
+                        <a
+                          key={idx}
+                          href={src.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex max-w-60 items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-bold text-slate-800 transition hover:border-blue-600 hover:text-blue-600"
+                        >
+                          <Globe className="h-3.5 w-3.5 shrink-0 text-blue-600" />
+                          <span className="truncate">
+                            {src.domain || src.title}
+                          </span>
+                          <ExternalLink className="h-3 w-3 shrink-0 opacity-60" />
+                        </a>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                <p className="mt-3 border-t border-slate-100 pt-2.5 text-xs text-slate-500">
+                  {ui.webDisclaimer}
+                </p>
+              </div>
+            </motion.section>
+          )}
+        </AnimatePresence>
+
+        {/* Compact Dismissible Syllabus Alert */}
+        {showSyllabusBanner && activeRecord && activePlan?.syllabusCheck && (
+          <div className="relative mx-auto mb-4 w-full max-w-[780px]">
+            <SyllabusBanner
+              check={activePlan.syllabusCheck}
+              classLevel={activePlan.classLevel}
+              subject={activePlan.subject}
+              language={activeLang}
+              onSelectTopic={(t) => void askTeacher(t)}
+            />
+            <button
+              type="button"
+              onClick={() => setDismissedSyllabusId(activeRecord.id)}
+              className="absolute right-3 top-3 inline-flex h-7 w-7 items-center justify-center rounded-full bg-white text-slate-600 shadow-xs hover:text-slate-950"
+              aria-label="Dismiss alert"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+
+        {/* Error Alert */}
+        {errorInfo && (
+          <div className="mx-auto mb-4 flex w-full max-w-[780px] flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-slate-900">
+            <div className="min-w-0 flex-1">
+              <p className="font-bold">{ui.errorTitle}</p>
+              <p className="text-xs text-slate-600">{errorInfo}</p>
+            </div>
+            {lastAttemptTopic && (
+              <button
+                type="button"
+                onClick={() =>
+                  void askTeacher(lastAttemptTopic, undefined, true)
+                }
+                className="shrink-0 rounded-full bg-slate-950 px-4 py-1.5 text-xs font-bold text-white"
+              >
+                {ui.retryBtn}
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* STATE 1: LIVE 2-STAGE PLANNING CHECKLIST */}
+        {loading ? (
+          <LivePlanningCard
+            topic={planningTopic || lastAttemptTopic}
+            phase={planningPhase}
+            roadmap={planningRoadmap}
+            elapsedSec={elapsedSec}
+            teacherName={teacherDisplayName}
+            onCancel={() => {
+              abortRef.current?.abort();
+              requestIdRef.current += 1;
+              setLoading(false);
+              setPlanningPhase("idle");
+            }}
           />
+        ) : !activePlan || !activeRecord ? (
+          /* STATE 2: CLEAN EMPTY STATE */
+          <div className="mx-auto my-auto flex w-full max-w-2xl flex-col items-center py-6 text-center sm:py-12">
+            <span className="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white px-4 py-1.5 text-xs font-bold text-slate-700 shadow-2xs">
+              <span className="h-2 w-2 rounded-full bg-emerald-500" />
+              Class {activeClass}
+              {displaySubject ? ` • ${displaySubject}` : ""} • AI Classroom
+            </span>
+
+            <h1 className="mt-4 max-w-xl text-2xl font-black tracking-tight text-slate-950 sm:text-4xl">
+              {ui.heroTitle}
+            </h1>
+
+            <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+              <div className="flex items-center gap-2 rounded-full border border-slate-200 bg-white p-1 pr-2.5 shadow-2xs">
+                <TeacherAvatar
+                  teacherId={teacher.id}
+                  size="sm"
+                  isSpeaking={false}
+                />
+                <div className="flex items-center gap-1">
+                  {TEACHERS.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setTeacherId(t.id)}
+                      className={cn(
+                        "rounded-full px-3 py-1 text-xs font-bold transition",
+                        t.id === teacherId
+                          ? "bg-slate-950 text-white"
+                          : "text-slate-600 hover:text-slate-950"
+                      )}
+                    >
+                      {getTeacherLabel(t.id, activeLang)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  mic.stop();
+                  setScanOpen(true);
+                }}
+                className="inline-flex h-10 items-center gap-2 rounded-full bg-blue-600 px-4 text-xs font-extrabold text-white shadow-xs transition hover:bg-blue-700"
+              >
+                <Camera className="h-4 w-4" />
+                <span>{ui.scanPhotoBtn}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  mic.stop();
+                  setTimetableOpen(true);
+                }}
+                className="inline-flex h-10 items-center gap-2 rounded-full border border-slate-200 bg-white px-4 text-xs font-bold text-slate-800 transition hover:border-slate-900"
+              >
+                <CalendarClock className="h-4 w-4 text-blue-600" />
+                <span>{ui.timetableBtn}</span>
+                {timetableProgress.total > 0 && (
+                  <span className="rounded-full bg-amber-200 px-1.5 py-0.5 text-[11px] font-extrabold text-slate-950">
+                    {timetableProgress.done}/{timetableProgress.total}
+                  </span>
+                )}
+              </button>
+            </div>
+
+            <div className="mt-7 w-full">{renderPromptBar(false)}</div>
+
+            <div className="mt-5 flex flex-wrap justify-center gap-2">
+              {suggestions.map((topic) => (
+                <button
+                  key={topic}
+                  type="button"
+                  onClick={() => void askTeacher(topic)}
+                  className="max-w-full rounded-full border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-800 shadow-2xs transition hover:border-blue-600 hover:bg-blue-50 hover:text-blue-900"
+                >
+                  <MathText text={topic} />
+                </button>
+              ))}
+            </div>
+
+            {classHistory.length > 0 && (
+              <div className="mt-8 w-full text-left">
+                <div className="mb-2.5 flex items-center justify-between px-1">
+                  <span className="flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-slate-500">
+                    <History className="h-3.5 w-3.5 text-blue-600" />
+                    {ui.recentHeading}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setHistoryOpen(true)}
+                    className="text-xs font-bold text-blue-600 hover:underline"
+                  >
+                    View all ({classHistory.length})
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  {classHistory.slice(0, 4).map((rec) => (
+                    <button
+                      key={rec.id}
+                      type="button"
+                      onClick={() => openSavedRecord(rec, true)}
+                      className="flex min-w-0 items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-left shadow-2xs transition hover:border-blue-600"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm font-bold text-slate-950">
+                          {rec.plan.title}
+                        </p>
+                        <p className="mt-0.5 text-xs text-slate-500">
+                          Class {rec.plan.classLevel} • {rec.plan.subject}
+                        </p>
+                      </div>
+                      {rec.starred && (
+                        <Star className="h-4 w-4 shrink-0 fill-amber-400 text-amber-500" />
+                      )}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <p className="mt-6 text-xs text-slate-500">{ui.aiDisclaimer}</p>
+          </div>
+        ) : (
+          /* STATE 3: CALM VERTICAL BEAT-BY-BEAT CLASSROOM */
+          <div className="flex-1 pb-36">
+            <BeatStreamBoard
+              plan={activePlan}
+              roadmap={activeRoadmap}
+              topicQuery={activeRecord.topicQuery}
+              language={activeRecord.language}
+              teacherName={teacherDisplayName}
+              viewMode={viewMode}
+              unlockedStepCount={unlockedStepCount}
+              activeStepIndex={activeStepIndex}
+              activeBeatIndex={activeBeatIndex}
+              revealedBeatCount={revealedBeatCount}
+              loadingStepNumber={loadingStepNumber}
+              wrapupLoading={wrapupLoading}
+              wrapupUnlocked={wrapupUnlocked}
+              lessonFinished={lessonFinished}
+              isSpeaking={isSpeaking}
+              voiceLoading={voiceLoading}
+              deepDetailMode={deepDetailMode}
+              expandedBreakdowns={expandedBreakdowns}
+              diagramUrl={activeRecord.diagramUrl}
+              diagramLoading={activeRecord.diagramLoading}
+              diagramError={activeRecord.diagramError}
+              quizAnswers={quizAnswers}
+              ui={ui}
+              onSelectStep={(idx) => void navigateToStep(idx, 0, true)}
+              onPlayBeat={handlePlayBeat}
+              onTogglePlayPause={handleTogglePlayPause}
+              onRevealAllBeatsInStep={(idx) => {
+                const stepObj = activePlan.steps[idx];
+                if (!stepObj) return;
+                setRevealedBeatCount(
+                  getStepBeats(stepObj, activeRecord.language).length
+                );
+              }}
+              onToggleBreakdown={(stepNum) =>
+                setExpandedBreakdowns((prev) => ({
+                  ...prev,
+                  [stepNum]: !prev[stepNum],
+                }))
+              }
+              onRegenerateDiagram={() =>
+                void fetchDiagramForRecord(
+                  activeRecord.id,
+                  activePlan,
+                  activeRecord.topicQuery
+                )
+              }
+              onZoomDiagram={() => setZoomOpen(true)}
+              onSelectQuizOption={handleSelectQuizOption}
+              onReplayLesson={() => {
+                lastSpokenKeyRef.current = null;
+                setWrapupUnlocked(false);
+                setLessonFinished(false);
+                setUnlockedStepCount(1);
+                setActiveStepIndex(0);
+                setActiveBeatIndex(0);
+                setRevealedBeatCount(1);
+                setVoiceOn(true);
+              }}
+              onExportPdf={() => setNotesOpen(true)}
+              onStartPracticeTest={handleOpenPracticeTest}
+              onStartNextTopic={(nextTopic) => {
+                setInputMode("new");
+                setManualModeLock(false);
+                void askTeacher(nextTopic, activeLang, false);
+              }}
+              onJumpToWrapup={openWrapupSection}
+              onExitOverview={() => setViewMode("board")}
+            />
+          </div>
+        )}
+      </main>
+
+      {/* =====================================================================
+          FLOATING COMPACT PLAYER + SYNCED 2-LINE CAPTION (ACTIVE LESSON ONLY)
+      ===================================================================== */}
+      {activePlan && activeRecord && !loading && viewMode !== "overview" && (
+        <div className="pointer-events-none fixed inset-x-0 bottom-4 z-30 flex justify-center px-3">
+          <div className="pointer-events-auto flex w-full max-w-[580px] flex-col items-end gap-2">
+            {/* Skippable 4s Step Breathing Countdown */}
+            <AnimatePresence>
+              {nextCountdown !== null && (
+                <motion.div
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: 6 }}
+                  className="flex items-center gap-2.5 rounded-full border border-blue-200 bg-white/95 px-3.5 py-1.5 text-xs shadow-lg backdrop-blur-md"
+                >
+                  <Clock className="h-3.5 w-3.5 text-blue-600" />
+                  <span className="font-bold text-slate-900">
+                    {nextCountdown.target === "wrapup"
+                      ? ui.recapInPrefix
+                      : ui.nextInPrefix}{" "}
+                    {nextCountdown.seconds}s
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = nextCountdown.target;
+                      clearAutoAdvance();
+                      if (target === "step") {
+                        void navigateToStep(activeStepIndex + 1, 0, true);
+                      } else {
+                        openWrapupSection();
+                      }
+                    }}
+                    className="rounded-full bg-blue-600 px-2.5 py-0.5 text-[11px] font-bold text-white hover:bg-blue-700"
+                  >
+                    {ui.skipNowBtn}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={clearAutoAdvance}
+                    className="rounded-full px-1.5 py-0.5 text-[11px] font-bold text-slate-500 hover:text-slate-900"
+                  >
+                    {ui.stayHereBtn}
+                  </button>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            {/* 2-Line Live Synced Caption Bubble */}
+            {!wrapupUnlocked && captionExpanded && liveCaptionText && (
+              <div className="flex w-full items-start justify-between gap-2 rounded-2xl border border-slate-200 bg-white/95 px-4 py-2.5 text-xs leading-relaxed text-slate-800 shadow-lg backdrop-blur-md">
+                <p className="line-clamp-2 min-w-0 flex-1 font-medium">
+                  <MathText text={liveCaptionText} />
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setCaptionExpanded(false)}
+                  className="mt-0.5 shrink-0 text-slate-400 hover:text-slate-800"
+                  aria-label="Minimize caption"
+                >
+                  <ChevronDown className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+
+            {/* Compact Floating Audio & Ask Bar */}
+            <div className="flex w-full items-center justify-between gap-2 rounded-full border border-slate-200 bg-white/95 px-2.5 py-1.5 shadow-xl backdrop-blur-md">
+              {/* Left: Teacher + Waveform + Switch */}
+              <button
+                type="button"
+                onClick={() => {
+                  stopAudio();
+                  lastSpokenKeyRef.current = null;
+                  setTeacherId(teacherId === "aarav" ? "ananya" : "aarav");
+                }}
+                className="flex min-w-0 items-center gap-2 rounded-full py-0.5 pl-0.5 pr-2 transition hover:bg-slate-100"
+                title="Switch teacher voice"
+              >
+                <TeacherAvatar
+                  teacherId={teacher.id}
+                  size="sm"
+                  isSpeaking={isSpeaking}
+                />
+                <span className="hidden truncate text-xs font-extrabold text-slate-900 sm:inline">
+                  {teacherDisplayName}
+                </span>
+                <CompactWaveform active={isSpeaking} />
+              </button>
+
+              {/* Center: Prev / Play-Pause / Next */}
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={
+                    !wrapupUnlocked &&
+                    activeStepIndex <= 0 &&
+                    activeBeatIndex <= 0
+                  }
+                  onClick={handlePrevAction}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-full text-slate-600 transition hover:bg-slate-100 hover:text-slate-950 disabled:opacity-30"
+                  aria-label="Previous"
+                  title="Previous"
+                >
+                  <SkipBack className="h-4 w-4" />
+                </button>
+
+                <button
+                  type="button"
+                  disabled={wrapupUnlocked}
+                  onClick={handleTogglePlayPause}
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-blue-600 text-white shadow-xs transition hover:bg-blue-700 disabled:opacity-40"
+                  aria-label={isSpeaking ? ui.stopVoice : ui.hearStep}
+                  title={
+                    autoplayBlocked
+                      ? ui.tapToHear
+                      : isSpeaking
+                        ? ui.stopVoice
+                        : ui.hearStep
+                  }
+                >
+                  {voiceLoading ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : isSpeaking ? (
+                    <Pause className="h-4 w-4" />
+                  ) : (
+                    <Play className="h-4 w-4 translate-x-[1px] fill-current" />
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleNextAction}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-full text-slate-600 transition hover:bg-slate-100 hover:text-slate-950"
+                  aria-label="Next"
+                  title="Next"
+                >
+                  <SkipForward className="h-4 w-4" />
+                </button>
+              </div>
+
+              {/* Right: Speed, Auto, Caption Toggle, Mute, Ask */}
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const idx = SPEED_OPTIONS.indexOf(
+                      playbackRate as (typeof SPEED_OPTIONS)[number]
+                    );
+                    setPlaybackRate(
+                      SPEED_OPTIONS[(idx + 1) % SPEED_OPTIONS.length]
+                    );
+                  }}
+                  className="rounded-full px-2 py-1 font-mono text-[11px] font-bold text-slate-600 hover:bg-slate-100 hover:text-slate-950"
+                  title="Playback speed"
+                >
+                  {playbackRate}x
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !autoAdvance;
+                    setAutoAdvance(next);
+                    if (!next) clearAutoAdvance();
+                  }}
+                  className={cn(
+                    "hidden h-7 items-center gap-1 rounded-full px-2 text-[11px] font-bold transition sm:inline-flex",
+                    autoAdvance
+                      ? "bg-blue-50 text-blue-700"
+                      : "text-slate-500 hover:bg-slate-100"
+                  )}
+                  title="Toggle auto-flow"
+                >
+                  <FastForward className="h-3 w-3" />
+                  <span>{autoAdvance ? ui.autoOn : ui.autoOff}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleToggleVoice}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-full text-slate-600 hover:bg-slate-100 hover:text-slate-950"
+                  aria-label={voiceOn ? ui.voiceOn : ui.voiceOff}
+                  title={voiceOn ? ui.voiceOn : ui.voiceOff}
+                >
+                  {voiceOn ? (
+                    <Volume2 className="h-4 w-4" />
+                  ) : (
+                    <VolumeX className="h-4 w-4 text-slate-400" />
+                  )}
+                </button>
+
+                {!captionExpanded && !wrapupUnlocked && (
+                  <button
+                    type="button"
+                    onClick={() => setCaptionExpanded(true)}
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-full text-slate-600 hover:bg-slate-100"
+                    title="Show caption"
+                    aria-label="Show caption"
+                  >
+                    <ChevronUp className="h-4 w-4" />
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAskDrawerOpen(true);
+                    window.setTimeout(() => promptInputRef.current?.focus(), 80);
+                  }}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-full bg-slate-950 px-3 text-xs font-bold text-white transition hover:bg-slate-800"
+                >
+                  <MessageCircleQuestion className="h-3.5 w-3.5" />
+                  <span>{ui.askDoubtBtn}</span>
+                  {currentStepDoubts.length > 0 && (
+                    <span className="rounded-full bg-amber-300 px-1.5 text-[10px] font-black text-slate-950">
+                      {currentStepDoubts.length}
+                    </span>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 
-      {/* Main Scrollable Lesson Area */}
-      <main
-        className={cn(
-          "mx-auto flex w-full flex-1 flex-col px-4 py-5 pb-8 sm:px-6 sm:py-7 sm:pb-10",
-          contentWidthClass
-        )}
-      >
-        <div className="flex flex-1 flex-col">
-          {/* Dismissible Syllabus Strip */}
-          {showSyllabusBanner && activeRecord && activePlan?.syllabusCheck && (
-            <div className="relative mb-4">
-              <SyllabusBanner
-                check={activePlan.syllabusCheck}
-                classLevel={activePlan.classLevel}
-                subject={activePlan.subject}
-                language={activeLang}
-                onSelectTopic={(t) => void askTeacher(t)}
-              />
-              <button
-                type="button"
-                onClick={() => setDismissedSyllabusId(activeRecord.id)}
-                className="absolute right-3 top-3 inline-flex h-6 w-6 items-center justify-center rounded-full bg-white/80 text-ink-muted hover:bg-white hover:text-ink"
-                aria-label="Dismiss alert"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          )}
-
-          {errorInfo && (
-            <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-ink/20 bg-highlight/40 px-4 py-3 text-sm text-ink">
-              <div>
-                <p className="font-bold">{ui.errorTitle}</p>
-                <p className="text-xs text-ink-muted">{errorInfo}</p>
-              </div>
-              {lastAttemptTopic && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    void askTeacher(lastAttemptTopic, undefined, true)
-                  }
-                  className="rounded-xl bg-ink px-3.5 py-1.5 text-xs font-bold text-paper hover:bg-ink/90"
-                >
-                  {ui.retryBtn}
-                </button>
-              )}
-            </div>
-          )}
-
-          {loading ? (
-            <div className="my-auto flex flex-col items-center py-16 text-center">
-              <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-ink/15 bg-highlight/60">
-                <Loader2 className="h-5 w-5 animate-spin text-ink" />
-              </div>
-              <h2 className="mt-4 text-lg font-black tracking-tight text-ink">
-                {ui.loadingTitle}
-              </h2>
-              <div className="mt-4 flex items-center gap-3">
-                <span className="font-mono text-xs font-semibold text-ink-muted">
-                  {elapsedSec}s
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    abortRef.current?.abort();
-                    requestIdRef.current += 1;
-                    setLoading(false);
-                  }}
-                  className="rounded-full border border-paper-line bg-white px-3.5 py-1 text-xs font-semibold text-ink hover:border-ink"
-                >
-                  {ui.cancel}
-                </button>
-              </div>
-            </div>
-          ) : !activePlan || !activeRecord ? (
-            <div className="my-auto flex flex-col items-center py-8 text-center">
-              <h1 className="max-w-xl text-3xl font-black tracking-tight text-ink sm:text-4xl">
-                {ui.heroTitle}
-              </h1>
-
-              <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
-                <div className="flex items-center gap-2 rounded-full border border-paper-line bg-white p-1.5 pr-3">
+      {/* =====================================================================
+          SLIDE-OVER ASK & DOUBT DRAWER (ON-DEMAND, KEEPS MAIN BOARD CLEAN)
+      ===================================================================== */}
+      <AnimatePresence>
+        {askDrawerOpen && activePlan && activeRecord && (
+          <motion.div
+            className="fixed inset-0 z-50 flex justify-end bg-slate-950/30 backdrop-blur-[1px]"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setAskDrawerOpen(false)}
+          >
+            <motion.aside
+              initial={{ x: "100%" }}
+              animate={{ x: 0 }}
+              exit={{ x: "100%" }}
+              transition={{ type: "spring", damping: 28, stiffness: 300 }}
+              onClick={(e) => e.stopPropagation()}
+              className="flex h-full w-full max-w-md flex-col border-l border-slate-200 bg-white shadow-2xl"
+            >
+              {/* Drawer Header */}
+              <div className="flex items-center justify-between gap-2 border-b border-slate-100 px-5 py-4">
+                <div className="flex items-center gap-2.5">
                   <TeacherAvatar
                     teacherId={teacher.id}
                     size="sm"
-                    isSpeaking={false}
+                    isSpeaking={isSpeaking}
                   />
-                  <div className="flex items-center gap-1">
-                    {TEACHERS.map((t) => (
-                      <button
-                        key={t.id}
-                        type="button"
-                        onClick={() => setTeacherId(t.id)}
-                        className={cn(
-                          "rounded-full px-3 py-1 text-xs font-bold transition",
-                          t.id === teacherId
-                            ? "bg-ink text-paper"
-                            : "text-ink-muted hover:text-ink"
-                        )}
-                      >
-                        {getTeacherLabel(t.id, activeLang)}
-                      </button>
-                    ))}
+                  <div>
+                    <h2 className="text-sm font-black text-slate-950">
+                      Ask {teacherDisplayName}
+                    </h2>
+                    <p className="text-[11px] font-medium text-slate-500">
+                      Har doubt yahin solve hoga • Step{" "}
+                      {activeSpokenStep?.stepNumber ?? 1}
+                    </p>
                   </div>
                 </div>
-
                 <button
                   type="button"
-                  onClick={() => {
-                    mic.stop();
-                    setScanOpen(true);
-                  }}
-                  className="inline-flex h-11 items-center gap-2 rounded-full border-2 border-ink bg-highlight px-4 text-xs font-extrabold text-ink shadow-[2px_2px_0px_#1A1A1A] transition hover:-translate-y-0.5 hover:brightness-95"
+                  onClick={() => setAskDrawerOpen(false)}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 text-slate-600 hover:border-slate-900 hover:text-slate-950"
+                  aria-label="Close Ask panel"
                 >
-                  <Camera className="h-4 w-4" />
-                  <span>{ui.scanPhotoBtn}</span>
+                  <X className="h-4 w-4" />
                 </button>
               </div>
 
-              {classHistory.length > 0 && (
-                <div className="mt-7 w-full max-w-xl text-left">
-                  <div className="mb-2 flex items-center justify-between px-1">
-                    <span className="flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-ink-muted">
-                      <History className="h-3.5 w-3.5 text-accent" />
-                      {ui.recentHeading} (Class {activeClass})
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setHistoryOpen(true)}
-                      className="text-[11px] font-bold text-accent hover:underline"
-                    >
-                      View all ({classHistory.length})
-                    </button>
-                  </div>
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    {classHistory.slice(0, 4).map((rec) => (
-                      <button
-                        key={rec.id}
-                        type="button"
-                        onClick={() => openSavedRecord(rec, true)}
-                        className="flex items-center justify-between gap-2 rounded-2xl border border-paper-line bg-white px-3.5 py-2.5 text-left transition hover:border-ink"
-                      >
-                        <div className="min-w-0">
-                          <p className="truncate text-xs font-extrabold text-ink">
-                            {rec.plan.title}
-                          </p>
-                          <p className="mt-0.5 text-[10.5px] text-ink-muted">
-                            Class {rec.plan.classLevel} • {rec.plan.subject}
-                          </p>
-                        </div>
-                        {rec.starred && (
-                          <Star className="h-3.5 w-3.5 shrink-0 fill-amber-400 text-amber-500" />
-                        )}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <div className="mt-6 flex flex-wrap justify-center gap-2">
-                {suggestions.map((topic) => (
-                  <button
-                    key={topic}
-                    type="button"
-                    onClick={() => void askTeacher(topic)}
-                    className="rounded-full border border-paper-line bg-white px-3.5 py-1.5 text-xs font-semibold text-ink transition hover:border-ink hover:bg-highlight/40"
-                  >
-                    <MathText text={topic} />
-                  </button>
-                ))}
-              </div>
-            </div>
-          ) : isProblemMode ? (
-            /* WHITEBOARD SOLVER */
-            <div className="flex flex-1 flex-col">
-              <div className="mb-4 flex flex-wrap items-center justify-between gap-2.5">
-                <div className="flex min-w-0 items-center gap-2">
-                  <span className="shrink-0 rounded-full bg-ink px-2.5 py-0.5 text-[10px] font-extrabold tracking-wider text-paper">
-                    {ui.problemBadge}
-                  </span>
-                  <h1 className="truncate text-sm font-extrabold text-ink">
-                    {activePlan.title}
-                  </h1>
-                  <button
-                    type="button"
-                    onClick={() => handleToggleStar(activeRecord.id)}
-                    className={cn(
-                      "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border transition",
-                      activeRecord.starred
-                        ? "border-amber-300 bg-amber-50 text-amber-600"
-                        : "border-paper-line bg-white text-ink-muted hover:border-ink hover:text-ink"
-                    )}
-                    title={activeRecord.starred ? "Unstar" : "Pin to Starred"}
-                    aria-label="Toggle star"
-                  >
-                    <Star
-                      className={cn(
-                        "h-3.5 w-3.5",
-                        activeRecord.starred && "fill-current"
-                      )}
+              {/* Drawer Scrollable Body */}
+              <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
+                {activeSpokenStep && (
+                  <>
+                    <InteractiveKeywordBar
+                      keywords={activeSpokenStep.ncertKeywords}
+                      activeKeyword={activeKeyword}
+                      onSelectKeyword={(kw) => void handleExplainKeyword(kw)}
+                      onCloseKeyword={() => {
+                        keywordReqIdRef.current += 1;
+                        setActiveKeyword(null);
+                      }}
+                      hintLabel={ui.tapKeywordHint}
                     />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void askTeacher(activeRecord.topicQuery, activeLang, true)
-                    }
-                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-paper-line bg-white text-ink-muted hover:border-ink hover:text-ink"
-                    title="Regenerate"
-                    aria-label="Regenerate solution"
-                  >
-                    <RefreshCw className="h-3 w-3" />
-                  </button>
-                </div>
-                {renderVoiceBar()}
-              </div>
 
-              {!problemQuizOpen ? (
-                <section className="overflow-hidden rounded-3xl border border-paper-line bg-white shadow-2xs">
-                  <div className="border-b border-paper-line bg-[#FAF9F6] px-5 py-5 sm:px-7">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-[11px] font-extrabold uppercase tracking-wider text-accent">
-                        {activePlan.subject} • Class {activePlan.classLevel}
-                      </span>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setDeepDetailMode((p) => !p)}
-                          className={cn(
-                            "inline-flex items-center gap-1 rounded-full border px-3 py-1 text-[11px] font-bold transition",
-                            deepDetailMode
-                              ? "border-accent bg-accent text-white"
-                              : "border-paper-line bg-white text-ink hover:border-ink"
-                          )}
-                        >
-                          <Layers className="h-3 w-3" />
-                          {deepDetailMode ? ui.deepDetailOn : ui.deepDetailOff}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setRevealedCount((p) =>
-                              p < stepCount ? stepCount : 1
-                            )
-                          }
-                          className="inline-flex items-center gap-1 rounded-full border border-paper-line bg-white px-3 py-1 text-[11px] font-bold text-ink hover:border-ink"
-                        >
-                          <Eye className="h-3 w-3" />
-                          {revealedCount < stepCount
-                            ? ui.showAllSteps
-                            : ui.stepByStep}
-                        </button>
+                    {(activeSpokenStep.whyThisStep ||
+                      activeSpokenStep.realLifeExample) && (
+                      <div className="space-y-2.5 rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5 text-xs leading-relaxed text-slate-700">
+                        {activeSpokenStep.whyThisStep && (
+                          <p>
+                            <strong className="text-slate-950">
+                              {ui.whyLabel}:{" "}
+                            </strong>
+                            <MathText text={activeSpokenStep.whyThisStep} />
+                          </p>
+                        )}
+                        {activeSpokenStep.realLifeExample && (
+                          <p className="flex items-start gap-1.5 text-amber-950">
+                            <Lightbulb className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
+                            <span>
+                              <MathText
+                                text={activeSpokenStep.realLifeExample}
+                              />
+                            </span>
+                          </p>
+                        )}
                       </div>
-                    </div>
-                    <div className="mt-2.5 text-base font-bold leading-relaxed text-ink sm:text-lg">
-                      <MathText
-                        text={
-                          activePlan.problemStatement || activeRecord.topicQuery
-                        }
-                      />
-                    </div>
-                  </div>
-
-                  {(activePlan.conceptIntuition ||
-                    activePlan.givenData.length > 0) && (
-                    <div className="space-y-3.5 border-b border-paper-line/80 bg-white px-5 py-4 sm:px-7">
-                      {activePlan.conceptIntuition && (
-                        <div className="border-l-2 border-accent pl-3.5">
-                          <p className="text-[10px] font-extrabold uppercase tracking-wider text-accent">
-                            {ui.intuitionTitle}
-                          </p>
-                          <p className="mt-1 text-[13.5px] leading-relaxed text-ink/90">
-                            <MathText text={activePlan.conceptIntuition} />
-                          </p>
-                        </div>
-                      )}
-
-                      {activePlan.givenData.length > 0 && (
-                        <div>
-                          <p className="mb-2 text-[10px] font-extrabold uppercase tracking-wider text-ink-muted">
-                            {ui.givenTitle}
-                          </p>
-                          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                            {activePlan.givenData.map((item, gi) => (
-                              <div
-                                key={gi}
-                                className="flex flex-col rounded-xl border border-paper-line/80 bg-[#FAF9F6] px-3 py-2 text-xs"
-                              >
-                                <div className="flex items-baseline gap-1.5 font-extrabold text-ink">
-                                  <MathText text={item.symbol} />
-                                  <span className="text-ink-muted">=</span>
-                                  <span className="text-accent">
-                                    <MathText text={item.value} />
-                                  </span>
-                                </div>
-                                <span className="mt-0.5 text-[11px] text-ink-muted">
-                                  <MathText text={item.meaning} />
-                                </span>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {activePlan.visualSpec && (
-                    <VisualStage
-                      spec={activePlan.visualSpec}
-                      activeStepIndex={Math.min(
-                        revealedCount - 1,
-                        Math.max(0, stepCount - 1)
-                      )}
-                    />
-                  )}
-
-                  <div className="divide-y divide-paper-line/70">
-                    {activePlan.steps.slice(0, revealedCount).map((step, idx) => {
-                      const isLatest =
-                        idx === Math.min(revealedCount, stepCount) - 1;
-                      const hasBreakdown = step.microBreakdown.length > 0;
-                      const isExpanded =
-                        deepDetailMode ||
-                        Boolean(expandedBreakdowns[step.stepNumber]);
-                      const showExplanationAboveMath =
-                        Boolean(step.explanation) &&
-                        step.explanation.trim().toLowerCase() !==
-                          (step.whyThisStep ?? "").trim().toLowerCase();
-                      const stepDoubts =
-                        activeRecord.stepDoubts?.[step.stepNumber] ?? [];
-                      const stepTag = inferStepPriorityTag(step, activePlan);
-
-                      return (
-                        <motion.div
-                          key={`${activeRecordId}-wb-${step.stepNumber}`}
-                          initial={{ opacity: 0, y: 8 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          transition={{ duration: 0.2 }}
-                          className={cn(
-                            "px-5 py-5 transition-colors sm:px-7 sm:py-6",
-                            isLatest ? "bg-highlight/12" : "bg-white"
-                          )}
-                        >
-                          <div className="grid gap-4 md:grid-cols-[1.55fr_1fr] md:items-start">
-                            <div className="min-w-0">
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <span
-                                    className={cn(
-                                      "inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-black",
-                                      isLatest
-                                        ? "bg-ink text-paper"
-                                        : "bg-paper-line text-ink"
-                                    )}
-                                  >
-                                    {step.stepNumber}
-                                  </span>
-                                  <h3 className="text-sm font-extrabold text-ink sm:text-[15.5px]">
-                                    <MathText text={step.boardHeading} />
-                                  </h3>
-                                  <ExamPriorityBadge
-                                    tag={stepTag}
-                                    classLevel={activePlan.classLevel}
-                                    subject={activePlan.subject}
-                                  />
-                                </div>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    speakSpecificStep(step.stepNumber)
-                                  }
-                                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-paper-line text-ink-muted hover:border-ink hover:text-ink"
-                                  title={ui.hearStep}
-                                  aria-label={ui.hearStep}
-                                >
-                                  <Volume2 className="h-3.5 w-3.5" />
-                                </button>
-                              </div>
-
-                              {showExplanationAboveMath && (
-                                <p className="mt-2.5 text-[13.5px] leading-relaxed text-ink/90 sm:text-sm">
-                                  <MathText text={step.explanation} />
-                                </p>
-                              )}
-
-                              {step.mathLatex ? (
-                                <div
-                                  className={cn(
-                                    "mt-3 rounded-2xl border px-4 py-3",
-                                    isLatest
-                                      ? "border-ink/20 bg-white"
-                                      : "border-paper-line/80 bg-[#FAF9F6]"
-                                  )}
-                                >
-                                  <MathBlock latex={step.mathLatex} />
-                                </div>
-                              ) : !showExplanationAboveMath ? (
-                                <p className="mt-2.5 text-sm leading-relaxed text-ink">
-                                  <MathText text={step.explanation} />
-                                </p>
-                              ) : null}
-
-                              {hasBreakdown && (
-                                <div className="mt-3">
-                                  {!deepDetailMode && (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setExpandedBreakdowns((prev) => ({
-                                          ...prev,
-                                          [step.stepNumber]:
-                                            !prev[step.stepNumber],
-                                        }))
-                                      }
-                                      className="inline-flex items-center gap-1.5 text-xs font-bold text-accent hover:underline"
-                                    >
-                                      <HelpCircle className="h-3.5 w-3.5" />
-                                      {isExpanded
-                                        ? ui.hideBreakdown
-                                        : ui.howHappened}
-                                    </button>
-                                  )}
-
-                                  <AnimatePresence>
-                                    {isExpanded && (
-                                      <motion.div
-                                        initial={{ opacity: 0, height: 0 }}
-                                        animate={{ opacity: 1, height: "auto" }}
-                                        exit={{ opacity: 0, height: 0 }}
-                                        className="overflow-hidden"
-                                      >
-                                        <div className="mt-2.5 space-y-2 border-l-2 border-accent/40 pl-3.5 text-xs leading-relaxed text-ink sm:text-[13.5px]">
-                                          {step.microBreakdown.map(
-                                            (line, mi) => (
-                                              <div
-                                                key={mi}
-                                                className="flex items-start gap-2"
-                                              >
-                                                <span className="mt-0.5 font-mono text-[11px] font-bold text-accent">
-                                                  →
-                                                </span>
-                                                <div className="min-w-0 flex-1 overflow-x-auto">
-                                                  <MathText text={line} />
-                                                </div>
-                                              </div>
-                                            )
-                                          )}
-                                        </div>
-                                      </motion.div>
-                                    )}
-                                  </AnimatePresence>
-                                </div>
-                              )}
-                            </div>
-
-                            <div className="flex flex-col gap-3 rounded-2xl bg-[#FAF9F6] p-4 text-[13px] leading-relaxed">
-                              <div>
-                                <p className="flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-accent">
-                                  <Lightbulb className="h-3.5 w-3.5" />
-                                  {ui.whyLabel}
-                                </p>
-                                <p className="mt-1.5 text-ink/90">
-                                  <MathText
-                                    text={step.whyThisStep || step.explanation}
-                                  />
-                                </p>
-                              </div>
-
-                              {step.highlightFormula && (
-                                <div className="overflow-x-auto rounded-xl bg-highlight/50 px-3 py-2 text-ink">
-                                  <MathText
-                                    text={step.highlightFormula}
-                                    preferDisplayStyle
-                                    className="text-[13px] leading-normal"
-                                  />
-                                </div>
-                              )}
-
-                              {step.realLifeExample && (
-                                <p className="border-t border-paper-line/80 pt-2.5 text-[12px] text-ink-muted">
-                                  <strong className="text-ink">
-                                    {ui.watchOutLabel}:{" "}
-                                  </strong>
-                                  <MathText text={step.realLifeExample} />
-                                </p>
-                              )}
-                            </div>
-                          </div>
-
-                          {(stepDoubts.length > 0 ||
-                            (isLatest && Boolean(doubtLoadingQ))) && (
-                            <StepDoubtThread
-                              doubts={stepDoubts}
-                              loadingQuestion={isLatest ? doubtLoadingQ : null}
-                              teacherName={teacherDisplayName}
-                              onDeleteDoubt={(doubtId) =>
-                                handleDeleteStepDoubt(step.stepNumber, doubtId)
-                              }
-                              headingLabel={ui.stepDoubtsHeading}
-                            />
-                          )}
-                        </motion.div>
-                      );
-                    })}
-
-                    {revealedCount >= stepCount && activePlan.finalAnswer && (
-                      <motion.div
-                        initial={{ opacity: 0, y: 6 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        className="bg-emerald-50/80 px-5 py-5 sm:px-7"
-                      >
-                        <p className="flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-emerald-800">
-                          <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                          {ui.finalAnsBadge}
-                        </p>
-                        <div className="mt-1.5 text-lg font-black text-emerald-950 sm:text-xl">
-                          <MathText text={activePlan.finalAnswer} />
-                        </div>
-                        {activePlan.verificationNote && (
-                          <div className="mt-3 flex items-start gap-2 rounded-xl border border-emerald-200/90 bg-white/80 px-3.5 py-2.5 text-xs leading-relaxed text-emerald-950">
-                            <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
-                            <div>
-                              <strong className="font-extrabold">
-                                {ui.verificationLabel}:{" "}
-                              </strong>
-                              <MathText text={activePlan.verificationNote} />
-                            </div>
-                          </div>
-                        )}
-                      </motion.div>
                     )}
-                  </div>
-
-                  <div
-                    ref={latestStepEndRef}
-                    className="flex flex-wrap items-center justify-between gap-3 border-t border-paper-line bg-[#FAF9F6] px-5 py-3.5 sm:px-7"
-                  >
-                    <span className="text-xs font-bold text-ink-muted">
-                      Step {Math.min(revealedCount, stepCount)} / {stepCount}
-                    </span>
-                    <div className="flex flex-wrap items-center gap-2">
-                      {revealedCount < stepCount ? (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setRevealedCount((p) => Math.min(stepCount, p + 1))
-                          }
-                          className="inline-flex h-10 items-center gap-2 rounded-2xl bg-ink px-5 text-xs font-extrabold text-paper hover:bg-ink/90 sm:text-sm"
-                        >
-                          <span>{ui.nextBoardLine}</span>
-                          <ArrowRight className="h-4 w-4" />
-                        </button>
-                      ) : (
-                        <>
-                          {quizCount > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                stopAudio();
-                                setProblemQuizOpen(true);
-                              }}
-                              className="inline-flex h-10 items-center gap-1.5 rounded-2xl border border-paper-line bg-white px-4 text-xs font-extrabold text-ink hover:border-ink sm:text-sm"
-                            >
-                              <Sparkles className="h-4 w-4 text-accent" />
-                              {ui.practiceSimilar}
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={handleOpenPracticeTest}
-                            className="inline-flex h-10 items-center gap-1.5 rounded-2xl border-2 border-ink bg-highlight px-4 text-xs font-extrabold text-ink hover:brightness-95 sm:text-sm"
-                          >
-                            <Trophy className="h-4 w-4" />
-                            {ui.practiceTestBtn}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setNotesOpen(true)}
-                            className="inline-flex h-10 items-center gap-1.5 rounded-2xl bg-ink px-5 text-xs font-extrabold text-paper hover:bg-ink/90 sm:text-sm"
-                          >
-                            <Download className="h-4 w-4" />
-                            {ui.notesBtn}
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                </section>
-              ) : (
-                <section className="rounded-3xl border border-paper-line bg-white p-6 shadow-2xs sm:p-8">
-                  <div className="mb-5 flex items-center justify-between gap-2">
-                    <span className="text-xs font-extrabold uppercase tracking-wider text-accent">
-                      {ui.quizTag}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setProblemQuizOpen(false)}
-                      className="inline-flex items-center gap-1 rounded-full border border-paper-line bg-paper px-3 py-1 text-xs font-bold text-ink hover:border-ink"
-                    >
-                      <ChevronLeft className="h-3.5 w-3.5" />
-                      {ui.backToBoard}
-                    </button>
-                  </div>
-                  <div className="space-y-6">
-                    {activePlan.quickChecks.map((qc, qi) => {
-                      const chosenIdx = quizAnswers[qi];
-                      const answered = chosenIdx !== undefined;
-                      return (
-                        <div
-                          key={qi}
-                          className={cn(
-                            qi > 0 && "border-t border-paper-line pt-6"
-                          )}
-                        >
-                          <p className="text-base font-extrabold leading-relaxed text-ink">
-                            Q{qi + 1}. <MathText text={qc.question} />
-                          </p>
-                          <div className="mt-4 grid gap-2.5 sm:grid-cols-2">
-                            {qc.options.map((opt, oi) => {
-                              const isCorrect = oi === qc.answerIndex;
-                              const isChosen = oi === chosenIdx;
-                              return (
-                                <button
-                                  key={oi}
-                                  type="button"
-                                  onClick={() =>
-                                    setQuizAnswers((p) => ({ ...p, [qi]: oi }))
-                                  }
-                                  className={cn(
-                                    "flex items-center justify-between gap-2 rounded-2xl border px-4 py-3 text-left text-sm font-semibold transition",
-                                    !answered &&
-                                      "border-paper-line bg-paper text-ink hover:border-ink",
-                                    answered &&
-                                      isCorrect &&
-                                      "border-emerald-600 bg-emerald-50 text-emerald-950",
-                                    answered &&
-                                      isChosen &&
-                                      !isCorrect &&
-                                      "border-rose-500 bg-rose-50 text-rose-950",
-                                    answered &&
-                                      !isChosen &&
-                                      !isCorrect &&
-                                      "border-paper-line bg-paper text-ink-muted opacity-60"
-                                  )}
-                                >
-                                  <MathText text={opt} />
-                                  {answered && isCorrect && (
-                                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-                                  )}
-                                  {answered && isChosen && !isCorrect && (
-                                    <XCircle className="h-4 w-4 shrink-0 text-rose-600" />
-                                  )}
-                                </button>
-                              );
-                            })}
-                          </div>
-                          {answered && (
-                            <p className="mt-3 rounded-2xl bg-paper p-3.5 text-sm text-ink">
-                              <strong>
-                                {chosenIdx === qc.answerIndex
-                                  ? ui.correctPrefix
-                                  : ui.wrongPrefix}
-                              </strong>
-                              <MathText text={qc.explanation} />
-                            </p>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </section>
-              )}
-            </div>
-          ) : (
-            /* CONCEPT MODE */
-            <div className="flex flex-1 flex-col">
-              <div className="mb-4 flex flex-wrap items-center justify-between gap-2.5">
-                <div className="flex min-w-0 items-center gap-2">
-                  <p className="truncate text-sm font-black text-ink sm:text-base">
-                    {activePlan.title}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => handleToggleStar(activeRecord.id)}
-                    className={cn(
-                      "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border transition",
-                      activeRecord.starred
-                        ? "border-amber-300 bg-amber-50 text-amber-600"
-                        : "border-paper-line bg-white text-ink-muted hover:border-ink hover:text-ink"
-                    )}
-                    title={activeRecord.starred ? "Unstar" : "Pin to Starred"}
-                    aria-label="Toggle star"
-                  >
-                    <Star
-                      className={cn(
-                        "h-3.5 w-3.5",
-                        activeRecord.starred && "fill-current"
-                      )}
-                    />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void askTeacher(activeRecord.topicQuery, activeLang, true)
-                    }
-                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-paper-line bg-white text-ink-muted hover:border-ink hover:text-ink"
-                    title="Regenerate"
-                    aria-label="Regenerate lesson"
-                  >
-                    <RefreshCw className="h-3 w-3" />
-                  </button>
-                </div>
-                {renderVoiceBar()}
-              </div>
-
-              <div className="mb-5 flex flex-wrap items-center gap-1.5">
-                {activePlan.steps.map((s, idx) => (
-                  <button
-                    key={s.stepNumber}
-                    type="button"
-                    onClick={() => setStageIndex(idx)}
-                    className={cn(
-                      "rounded-full px-3 py-1 text-xs font-bold transition",
-                      stageIndex === idx
-                        ? "bg-ink text-paper"
-                        : stageIndex > idx
-                          ? "bg-emerald-50 text-emerald-900"
-                          : "border border-paper-line bg-white text-ink-muted hover:text-ink"
-                    )}
-                  >
-                    {idx + 1}. {s.title}
-                  </button>
-                ))}
-                {hasWorked && (
-                  <button
-                    type="button"
-                    onClick={() => setStageIndex(stepCount)}
-                    className={cn(
-                      "rounded-full px-3 py-1 text-xs font-bold transition",
-                      isWorkedStage
-                        ? "bg-ink text-paper"
-                        : stageIndex > stepCount
-                          ? "bg-emerald-50 text-emerald-900"
-                          : "border border-paper-line bg-white text-ink-muted hover:text-ink"
-                    )}
-                  >
-                    {ui.exampleTag}
-                  </button>
-                )}
-                {quizCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setStageIndex(quizOffset)}
-                    className={cn(
-                      "rounded-full px-3 py-1 text-xs font-bold transition",
-                      isConceptQuizStage
-                        ? "bg-ink text-paper"
-                        : "border border-paper-line bg-white text-ink-muted hover:text-ink"
-                    )}
-                  >
-                    {ui.quizTag}
-                  </button>
-                )}
-              </div>
-
-              <div
-                className={cn(
-                  "grid gap-6",
-                  showSplitLayout &&
-                    "lg:grid-cols-[minmax(360px,44%)_1fr] lg:items-start"
-                )}
-              >
-                {showSplitLayout && (
-                  <DiagramStage
-                    className="lg:sticky lg:top-20"
-                    title={activePlan.diagramTitle || activePlan.title}
-                    imageUrl={activeRecord.diagramUrl}
-                    loading={activeRecord.diagramLoading}
-                    error={activeRecord.diagramError}
-                    labels={activePlan.diagramLabels}
-                    activeFocus={activeSpokenStep?.diagramFocus}
-                    onRegenerate={() =>
-                      void fetchDiagramForRecord(
-                        activeRecord.id,
-                        activePlan,
-                        activeRecord.topicQuery
-                      )
-                    }
-                    onZoom={() => setZoomOpen(true)}
-                  />
-                )}
-
-                <div className="flex min-w-0 flex-col">
-                  <AnimatePresence mode="wait">
-                    {isConceptStepStage && activeSpokenStep ? (
-                      <motion.article
-                        key={`${activeRecordId}-step-${stageIndex}`}
-                        initial={{ opacity: 0, y: 6 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        exit={{ opacity: 0, y: -4 }}
-                        transition={{ duration: 0.16 }}
-                        className="rounded-3xl border border-paper-line bg-white p-6 shadow-2xs sm:p-8"
-                      >
-                        {stageIndex === 0 && activePlan.conceptIntuition && (
-                          <div className="mb-6 border-l-2 border-accent pl-4">
-                            <p className="text-[10.5px] font-extrabold uppercase tracking-wider text-accent">
-                              {ui.intuitionTitle}
-                            </p>
-                            <p className="mt-1 text-[13.5px] leading-relaxed text-ink-muted">
-                              <MathText text={activePlan.conceptIntuition} />
-                            </p>
-                          </div>
-                        )}
-
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-[11px] font-extrabold uppercase tracking-wider text-accent">
-                              Step {stageIndex + 1} of {stepCount}
-                            </span>
-                            <ExamPriorityBadge
-                              tag={inferStepPriorityTag(
-                                activeSpokenStep,
-                                activePlan
-                              )}
-                              classLevel={activePlan.classLevel}
-                              subject={activePlan.subject}
-                            />
-                          </div>
-                          {activeSpokenStep.diagramFocus && (
-                            <span className="rounded-full bg-highlight/70 px-2.5 py-0.5 text-[11px] font-bold text-ink">
-                              Part: {activeSpokenStep.diagramFocus}
-                            </span>
-                          )}
-                        </div>
-
-                        <h1 className="mt-2 text-2xl font-black tracking-tight text-ink sm:text-[26px]">
-                          <MathText text={activeSpokenStep.boardHeading} />
-                        </h1>
-
-                        <InteractiveKeywordBar
-                          keywords={activeSpokenStep.ncertKeywords}
-                          activeKeyword={activeKeyword}
-                          onSelectKeyword={(kw) =>
-                            void handleExplainKeyword(kw)
-                          }
-                          onCloseKeyword={() => {
-                            keywordReqIdRef.current += 1;
-                            setActiveKeyword(null);
-                          }}
-                          hintLabel={ui.tapKeywordHint}
-                        />
-
-                        <p className="mt-5 text-[15px] leading-[1.75] text-ink/90 sm:text-[15.5px]">
-                          <MathText text={activeSpokenStep.explanation} />
-                        </p>
-
-                        {activeSpokenStep.mathLatex ? (
-                          <div className="mt-5 rounded-2xl bg-[#FAF9F6] px-5 py-4 text-center">
-                            <MathBlock latex={activeSpokenStep.mathLatex} />
-                          </div>
-                        ) : activeSpokenStep.highlightFormula ? (
-                          <div className="mt-5 rounded-2xl bg-highlight/35 px-5 py-3 text-center text-sm font-bold text-ink">
-                            <MathText
-                              text={activeSpokenStep.highlightFormula}
-                              preferDisplayStyle
-                            />
-                          </div>
-                        ) : null}
-
-                        {activeSpokenStep.boardLines.length > 0 && (
-                          <ul className="mt-6 space-y-2.5 border-t border-paper-line/70 pt-5 text-[14.5px] leading-relaxed text-ink">
-                            {activeSpokenStep.boardLines.map((line, idx) => (
-                              <li key={idx} className="flex items-start gap-2.5">
-                                <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
-                                <span>
-                                  <MathText text={line} />
-                                </span>
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-
-                        {(activeSpokenStep.whyThisStep ||
-                          activeSpokenStep.takeaway) && (
-                          <div className="mt-6 space-y-3 border-t border-paper-line/70 pt-5 text-[13.5px] leading-relaxed">
-                            {activeSpokenStep.whyThisStep && (
-                              <p className="text-ink-muted">
-                                <strong className="font-bold text-ink">
-                                  {ui.whyLabel}{" "}
-                                </strong>
-                                <MathText text={activeSpokenStep.whyThisStep} />
-                              </p>
-                            )}
-                            {activeSpokenStep.takeaway && (
-                              <div className="rounded-xl bg-highlight/35 px-4 py-2.5 text-ink">
-                                <span className="mr-1.5 text-[10.5px] font-extrabold uppercase tracking-wider text-ink">
-                                  {ui.takeawayLabel}:
-                                </span>
-                                <span className="font-semibold">
-                                  <MathText text={activeSpokenStep.takeaway} />
-                                </span>
-                              </div>
-                            )}
-                          </div>
-                        )}
-
-                        <StepDoubtThread
-                          doubts={currentConceptStepDoubts}
-                          loadingQuestion={doubtLoadingQ}
-                          teacherName={teacherDisplayName}
-                          onDeleteDoubt={(doubtId) =>
-                            handleDeleteStepDoubt(
-                              activeSpokenStep.stepNumber,
-                              doubtId
-                            )
-                          }
-                          headingLabel={ui.stepDoubtsHeading}
-                        />
-
-                        <div className="mt-5 flex items-center gap-3 border-t border-paper-line/60 pt-3.5">
-                          <button
-                            type="button"
-                            onClick={() => setShowCaption((p) => !p)}
-                            className="inline-flex items-center gap-1 text-xs font-semibold text-ink-muted hover:text-ink"
-                          >
-                            {showCaption ? (
-                              <ChevronUp className="h-3.5 w-3.5" />
-                            ) : (
-                              <ChevronDown className="h-3.5 w-3.5" />
-                            )}
-                            {showCaption ? ui.hideCaption : ui.showCaption}
-                          </button>
-                        </div>
-
-                        {showCaption && (
-                          <p className="mt-2.5 rounded-2xl bg-paper px-4 py-3 text-[13px] leading-relaxed text-ink-muted">
-                            <strong className="font-bold text-ink">
-                              {teacherDisplayName}:{" "}
-                            </strong>
-                            <MathText text={activeSpokenStep.speech} />
-                          </p>
-                        )}
-
-                        <AnimatePresence>
-                          {showSimpler && (
-                            <motion.div
-                              initial={{ opacity: 0, y: 6 }}
-                              animate={{ opacity: 1, y: 0 }}
-                              exit={{ opacity: 0, y: -4 }}
-                              className="mt-4 rounded-2xl border border-amber-200 bg-amber-50/70 p-4"
-                            >
-                              <p className="flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-amber-900">
-                                <Lightbulb className="h-3.5 w-3.5" />
-                                {ui.simplerLabel}
-                              </p>
-                              <p className="mt-1.5 text-sm leading-relaxed text-ink">
-                                <MathText
-                                  text={
-                                    activeSpokenStep.realLifeExample ||
-                                    activeSpokenStep.whyThisStep ||
-                                    activeSpokenStep.speech
-                                  }
-                                />
-                              </p>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void askTeacher(
-                                    `${activePlan.title} — explain "${activeSpokenStep.boardHeading}" from absolute zero with the easiest possible example`,
-                                    activeLang,
-                                    true
-                                  )
-                                }
-                                className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-ink/20 bg-white px-3 py-1 text-xs font-bold text-ink hover:border-ink"
-                              >
-                                {ui.reExplainZero}
-                              </button>
-                            </motion.div>
-                          )}
-                        </AnimatePresence>
-                      </motion.article>
-                    ) : isWorkedStage && activePlan.workedExample ? (
-                      <motion.article
-                        key={`${activeRecordId}-worked`}
-                        initial={{ opacity: 0, y: 6 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        exit={{ opacity: 0, y: -4 }}
-                        transition={{ duration: 0.16 }}
-                        className="rounded-3xl border border-paper-line bg-white p-6 shadow-2xs sm:p-8"
-                      >
-                        <p className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-accent">
-                          <Calculator className="h-3.5 w-3.5" />
-                          {ui.exampleTag}
-                        </p>
-                        <h1 className="mt-2 text-2xl font-black tracking-tight text-ink">
-                          <MathText text={activePlan.workedExample.title} />
-                        </h1>
-                        <div className="mt-4 rounded-2xl bg-paper p-4 text-sm font-bold text-ink sm:text-base">
-                          <MathText text={activePlan.workedExample.problem} />
-                        </div>
-                        <ol className="mt-5 list-decimal space-y-2.5 pl-5 text-sm leading-relaxed text-ink sm:text-[15px]">
-                          {activePlan.workedExample.steps.map((st, si) => (
-                            <li key={si}>
-                              <MathText text={st} />
-                            </li>
-                          ))}
-                        </ol>
-                        <div className="mt-5 inline-block rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-2 text-sm font-extrabold text-emerald-900">
-                          {ui.answerLabel}
-                          <MathText
-                            text={activePlan.workedExample.finalAnswer}
-                          />
-                        </div>
-                      </motion.article>
-                    ) : isConceptQuizStage && currentConceptQuiz ? (
-                      <motion.article
-                        key={`${activeRecordId}-quiz-${activeConceptQuizIndex}`}
-                        initial={{ opacity: 0, y: 6 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        exit={{ opacity: 0, y: -4 }}
-                        transition={{ duration: 0.16 }}
-                        className="rounded-3xl border border-paper-line bg-white p-6 shadow-2xs sm:p-8"
-                      >
-                        <p className="text-xs font-bold uppercase tracking-wider text-accent">
-                          {ui.quizTag} {activeConceptQuizIndex + 1} /{" "}
-                          {quizCount}
-                        </p>
-                        <h1 className="mt-2 text-xl font-black tracking-tight text-ink sm:text-2xl">
-                          <MathText text={currentConceptQuiz.question} />
-                        </h1>
-                        <div className="mt-5 grid gap-2.5">
-                          {currentConceptQuiz.options.map((opt, oi) => {
-                            const chosenIdx =
-                              quizAnswers[activeConceptQuizIndex];
-                            const answered = chosenIdx !== undefined;
-                            const isCorrect =
-                              oi === currentConceptQuiz.answerIndex;
-                            const isChosen = oi === chosenIdx;
-                            return (
-                              <button
-                                key={oi}
-                                type="button"
-                                onClick={() =>
-                                  setQuizAnswers((p) => ({
-                                    ...p,
-                                    [activeConceptQuizIndex]: oi,
-                                  }))
-                                }
-                                className={cn(
-                                  "flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-left text-sm font-semibold transition",
-                                  !answered &&
-                                    "border-paper-line bg-paper text-ink hover:border-ink",
-                                  answered &&
-                                    isCorrect &&
-                                    "border-emerald-600 bg-emerald-50 text-emerald-950",
-                                  answered &&
-                                    isChosen &&
-                                    !isCorrect &&
-                                    "border-rose-500 bg-rose-50 text-rose-950",
-                                  answered &&
-                                    !isChosen &&
-                                    !isCorrect &&
-                                    "border-paper-line bg-paper text-ink-muted opacity-60"
-                                )}
-                              >
-                                <MathText text={opt} />
-                                {answered && isCorrect && (
-                                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-                                )}
-                                {answered && isChosen && !isCorrect && (
-                                  <XCircle className="h-4 w-4 shrink-0 text-rose-600" />
-                                )}
-                              </button>
-                            );
-                          })}
-                        </div>
-                        {quizAnswers[activeConceptQuizIndex] !== undefined && (
-                          <div className="mt-4 rounded-2xl bg-paper p-4 text-sm leading-relaxed text-ink">
-                            <strong className="font-bold">
-                              {quizAnswers[activeConceptQuizIndex] ===
-                              currentConceptQuiz.answerIndex
-                                ? ui.correctPrefix
-                                : ui.wrongPrefix}
-                            </strong>
-                            <MathText text={currentConceptQuiz.explanation} />
-                          </div>
-                        )}
-                      </motion.article>
-                    ) : null}
-                  </AnimatePresence>
-
-                  <div className="mt-4 flex flex-wrap items-center justify-between gap-2.5">
-                    <div className="flex items-center gap-2">
-                      {stageIndex > 0 && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setStageIndex((p) => Math.max(0, p - 1))
-                          }
-                          className="inline-flex h-10 items-center gap-1 rounded-2xl border border-paper-line bg-white px-4 text-xs font-bold text-ink hover:border-ink sm:text-sm"
-                        >
-                          <ChevronLeft className="h-4 w-4" />
-                          {ui.backBtn}
-                        </button>
-                      )}
-                      {isConceptStepStage && (
-                        <button
-                          type="button"
-                          onClick={() => setShowSimpler((p) => !p)}
-                          className={cn(
-                            "inline-flex h-10 items-center gap-1.5 rounded-2xl border px-3.5 text-xs font-bold transition sm:text-sm",
-                            showSimpler
-                              ? "border-amber-300 bg-amber-50 text-amber-950"
-                              : "border-paper-line bg-white text-ink-muted hover:border-ink hover:text-ink"
-                          )}
-                        >
-                          <HelpCircle className="h-4 w-4" />
-                          {ui.simplerBtn}
-                        </button>
-                      )}
-                    </div>
 
                     <div className="flex flex-wrap items-center gap-2">
-                      {stageIndex === totalConceptStages - 1 && (
-                        <button
-                          type="button"
-                          onClick={handleOpenPracticeTest}
-                          className="inline-flex h-10 items-center gap-1.5 rounded-2xl border-2 border-ink bg-highlight px-4 text-xs font-extrabold text-ink hover:brightness-95 sm:text-sm"
-                        >
-                          <Trophy className="h-4 w-4" />
-                          {ui.practiceTestBtn}
-                        </button>
-                      )}
                       <button
                         type="button"
-                        onClick={handleNextConceptStage}
-                        className="inline-flex h-10 items-center gap-2 rounded-2xl bg-ink px-5 text-xs font-extrabold text-paper hover:bg-ink/90 sm:text-sm"
+                        onClick={() => setShowSimpler((p) => !p)}
+                        className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-bold text-blue-600 hover:border-blue-600"
                       >
-                        <span>{getNextConceptLabel()}</span>
-                        <ArrowRight className="h-4 w-4" />
+                        <HelpCircle className="h-3.5 w-3.5" />
+                        <span>{ui.simplerBtn}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void askTeacher(
+                            `${activePlan.title} — explain "${activeSpokenStep.boardHeading}" from absolute zero with the easiest possible example`,
+                            activeLang,
+                            true,
+                            {
+                              classLevel: activePlan.classLevel,
+                              subject: activePlan.subject,
+                            }
+                          )
+                        }
+                        className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-bold text-slate-700 hover:border-slate-900"
+                      >
+                        <span>{ui.reExplainZero}</span>
                       </button>
                     </div>
-                  </div>
-                </div>
+
+                    {showSimpler && (
+                      <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-3.5 text-xs leading-relaxed text-slate-800">
+                        <p className="font-extrabold text-slate-950">
+                          {ui.simplerLabel}
+                        </p>
+                        <p className="mt-1">
+                          <MathText
+                            text={
+                              activeSpokenStep.realLifeExample ||
+                              activeSpokenStep.speech
+                            }
+                          />
+                        </p>
+                      </div>
+                    )}
+
+                    {(currentStepDoubts.length > 0 ||
+                      Boolean(doubtLoadingQ)) && (
+                      <StepDoubtThread
+                        doubts={currentStepDoubts}
+                        loadingQuestion={doubtLoadingQ}
+                        teacherName={teacherDisplayName}
+                        onDeleteDoubt={(doubtId) =>
+                          handleDeleteStepDoubt(
+                            activeSpokenStep.stepNumber,
+                            doubtId
+                          )
+                        }
+                        headingLabel={ui.stepDoubtsHeading}
+                      />
+                    )}
+                  </>
+                )}
               </div>
-            </div>
-          )}
-        </div>
-      </main>
 
-      {/* Frozen Bottom Prompt Bar (Always Visible While Scrolling) */}
-      <div className="sticky bottom-0 z-20 w-full border-t border-paper-line/80 bg-paper/95 backdrop-blur-md">
-        <div
-          className={cn(
-            "mx-auto flex w-full flex-col gap-2 px-4 py-3 sm:px-6",
-            contentWidthClass
-          )}
-        >
-          {activePlan && activeSpokenStep && !loading && (
-            <div className="flex flex-wrap items-center gap-1.5 px-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setInputMode("doubt");
-                  promptInputRef.current?.focus();
-                }}
-                className={cn(
-                  "inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-bold transition",
-                  effectiveInputMode === "doubt"
-                    ? "bg-accent text-white shadow-2xs"
-                    : "border border-paper-line bg-white text-ink-muted hover:border-ink hover:text-ink"
-                )}
-              >
-                <MessageCircleQuestion className="h-3 w-3" />
-                {ui.modeStepDoubt} (Step {activeSpokenStep.stepNumber})
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setInputMode("new");
-                  promptInputRef.current?.focus();
-                }}
-                className={cn(
-                  "inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-bold transition",
-                  effectiveInputMode === "new"
-                    ? "bg-ink text-paper shadow-2xs"
-                    : "border border-paper-line bg-white text-ink-muted hover:border-ink hover:text-ink"
-                )}
-              >
-                <Plus className="h-3 w-3" />
-                {ui.modeNewTopic}
-              </button>
-            </div>
-          )}
+              {/* Drawer Docked Prompt Input */}
+              <div className="border-t border-slate-100 bg-slate-50 p-3.5">
+                {renderPromptBar(true)}
+              </div>
+            </motion.aside>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              handlePromptSubmit();
-            }}
-            className={cn(
-              "flex items-end gap-2 rounded-2xl border bg-white p-2 shadow-2xs transition",
-              mic.listening
-                ? "border-rose-400 ring-2 ring-rose-100"
-                : effectiveInputMode === "doubt"
-                  ? "border-accent/40 focus-within:border-accent"
-                  : "border-ink/20 focus-within:border-ink"
-            )}
-          >
-            <button
-              type="button"
-              disabled={loading || Boolean(doubtLoadingQ)}
-              onClick={() => {
-                mic.stop();
-                setScanOpen(true);
-              }}
-              title={ui.scanPhotoBtn}
-              aria-label={ui.scanPhotoBtn}
-              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-paper-line bg-paper text-ink-muted transition hover:border-ink hover:bg-highlight hover:text-ink disabled:opacity-50"
-            >
-              <Camera className="h-4 w-4" />
-            </button>
-
-            <button
-              type="button"
-              disabled={loading || Boolean(doubtLoadingQ)}
-              onClick={handleToggleMic}
-              title={ui.micBtn}
-              aria-label={ui.micBtn}
-              className={cn(
-                "inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border transition disabled:opacity-50",
-                mic.listening
-                  ? "animate-pulse border-rose-600 bg-rose-500 text-white"
-                  : "border-paper-line bg-paper text-ink-muted hover:border-ink hover:bg-highlight hover:text-ink"
-              )}
-            >
-              {mic.listening ? (
-                <Square className="h-3.5 w-3.5 fill-current" />
-              ) : (
-                <Mic className="h-4 w-4" />
-              )}
-            </button>
-
-            <textarea
-              ref={promptInputRef}
-              rows={1}
-              value={draftTopic}
-              disabled={loading || Boolean(doubtLoadingQ)}
-              onChange={(e) => setDraftTopic(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
-                  e.preventDefault();
-                  handlePromptSubmit();
-                }
-              }}
-              placeholder={
-                mic.listening
-                  ? ui.listeningPlaceholder
-                  : effectiveInputMode === "doubt"
-                    ? ui.doubtPlaceholder
-                    : ui.inputPlaceholder
-              }
-              className="max-h-36 min-h-10 min-w-0 flex-1 resize-y bg-transparent px-2 py-2 text-sm text-ink placeholder:text-ink-muted focus:outline-none disabled:opacity-60"
-            />
-            <button
-              type="submit"
-              disabled={!draftTopic.trim() || loading || Boolean(doubtLoadingQ)}
-              className={cn(
-                "inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl px-4 text-xs font-bold transition sm:text-sm",
-                draftTopic.trim() && !loading && !doubtLoadingQ
-                  ? effectiveInputMode === "doubt"
-                    ? "bg-accent text-white hover:brightness-95"
-                    : "bg-ink text-paper hover:bg-ink/90"
-                  : "cursor-not-allowed bg-paper-line text-ink-muted"
-              )}
-            >
-              {loading || Boolean(doubtLoadingQ) ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Send className="h-3.5 w-3.5" />
-              )}
-              <span>
-                {effectiveInputMode === "doubt" ? ui.askDoubtBtn : ui.teachBtn}
-              </span>
-            </button>
-          </form>
-        </div>
-      </div>
-
+      {/* =====================================================================
+          ALL MODALS & DRAWERS
+      ===================================================================== */}
       <HistoryDrawer
         open={historyOpen}
         onClose={() => setHistoryOpen(false)}
@@ -3184,6 +4142,62 @@ export default function ClassroomPage() {
         onConfirmQuestion={handleClassroomScanConfirm}
       />
 
+      <PricingModal
+        open={pricingOpen}
+        onClose={() => setPricingOpen(false)}
+        reason={pricingReason}
+        featureLabel={pricingFeatureLabel}
+        onUnlocked={() => {
+          setQuota(getDailyQuotaState());
+        }}
+      />
+
+      {activePlan && activeRecord && (
+        <FlashcardsModal
+          key={activeRecord.id}
+          open={flashcardsOpen}
+          onClose={() => setFlashcardsOpen(false)}
+          plan={activePlan}
+          language={activeLang}
+        />
+      )}
+
+      <MistakeNotebookModal
+        open={mistakesOpen}
+        onClose={() => setMistakesOpen(false)}
+        classLevel={activeClass}
+        language={activeLang}
+        mistakes={mistakes}
+        onMarkMastered={(id) => setMistakes(removeMistake(id, activeClass))}
+        onClearAll={() => setMistakes(clearMistakesForClass(activeClass))}
+        onReteachTopic={(topicPrompt) => {
+          setInputMode("new");
+          setManualModeLock(false);
+          void askTeacher(topicPrompt, activeLang, false);
+        }}
+      />
+
+      <TimetableModal
+        open={timetableOpen}
+        onClose={() => setTimetableOpen(false)}
+        classLevel={activeClass}
+        activeSubject={displaySubject}
+        language={activeLang}
+        onStartStudySlot={(topicPrompt, slotSubject) => {
+          restoredForScopeRef.current = `${activeClass}::${normalizeNcertSubject(slotSubject)}`;
+          setSelectedSubject(slotSubject);
+          setInputMode("new");
+          setManualModeLock(false);
+          void askTeacher(topicPrompt, activeLang, false, {
+            classLevel: activeClass,
+            subject: slotSubject,
+          });
+        }}
+        onTimetableUpdated={() => {
+          setTimetableProgress(getTodayTimetableProgress(activeClass));
+        }}
+      />
+
       {activePlan && (
         <PracticeTestModal
           open={testOpen}
@@ -3197,22 +4211,24 @@ export default function ClassroomPage() {
           keyConcepts={practiceKeyConcepts}
           onReteachConcept={(conceptPrompt) => {
             setInputMode("new");
+            setManualModeLock(false);
             void askTeacher(conceptPrompt, activeLang, true);
           }}
         />
       )}
 
+      {/* Fullscreen Diagram Zoom Modal */}
       <AnimatePresence>
         {zoomOpen && activeRecord?.diagramUrl && (
           <motion.div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-ink/75 p-4 backdrop-blur-xs"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-xs"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             onClick={() => setZoomOpen(false)}
           >
             <motion.div
-              className="relative max-h-[92dvh] w-full max-w-4xl overflow-auto rounded-3xl border border-ink/20 bg-[#FAF9F6] p-5 shadow-2xl"
+              className="relative max-h-[92dvh] w-full max-w-4xl overflow-auto rounded-3xl border border-slate-200 bg-white p-5 shadow-2xl"
               initial={{ scale: 0.96, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.96, opacity: 0 }}
@@ -3221,12 +4237,12 @@ export default function ClassroomPage() {
               <button
                 type="button"
                 onClick={() => setZoomOpen(false)}
-                className="absolute right-4 top-4 inline-flex h-8 w-8 items-center justify-center rounded-full border border-paper-line bg-white text-ink"
+                className="absolute right-4 top-4 inline-flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-900"
                 aria-label="Close fullscreen diagram"
               >
                 <X className="h-4 w-4" />
               </button>
-              <h3 className="mb-3 pr-10 text-base font-black text-ink">
+              <h3 className="mb-3 pr-10 text-base font-black text-slate-950">
                 {activeRecord.plan.diagramTitle || activeRecord.plan.title}
               </h3>
               {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -3240,13 +4256,14 @@ export default function ClassroomPage() {
         )}
       </AnimatePresence>
 
+      {/* Toast */}
       <AnimatePresence>
         {toast && (
           <motion.div
             initial={{ opacity: 0, y: 16 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 16 }}
-            className="fixed bottom-24 left-1/2 z-40 w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 rounded-2xl bg-ink px-4 py-2.5 text-center text-xs font-semibold text-paper shadow-lg"
+            className="fixed bottom-24 left-1/2 z-50 w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 rounded-full bg-slate-950 px-5 py-2.5 text-center text-xs font-bold text-white shadow-lg"
           >
             {toast}
           </motion.div>

@@ -2,12 +2,13 @@
 
 :root {
   color-scheme: light;
-  --background: #faf9f6;
-  --foreground: #1a1a1a;
-  --paper-surface: #ffffff;
-  --paper-line: #e5e2d9;
-  --ink-muted: #57534e;
+  --background: #faf5eb;
+  --foreground: #181715;
+  --paper-surface: #fffdf9;
+  --paper-line: #e8e0d2;
+  --ink-muted: #686259;
   --highlight: #fde047;
+  --highlight-soft: #fef0a6;
   --accent: #2563eb;
 }
 
@@ -20,9 +21,17 @@
   --color-ink: var(--foreground);
   --color-ink-muted: var(--ink-muted);
   --color-highlight: var(--highlight);
+  --color-highlight-soft: var(--highlight-soft);
   --color-accent: var(--accent);
-  --font-sans: var(--font-geist-sans), system-ui, -apple-system, sans-serif;
+  --font-sans: var(--font-jakarta), system-ui, -apple-system, sans-serif;
+  --font-serif: var(--font-editorial), Georgia, serif;
+  --font-hand: var(--font-hand), var(--font-jakarta), cursive, sans-serif;
   --font-mono: var(--font-geist-mono), ui-monospace, monospace;
+}
+
+html {
+  scroll-behavior: smooth;
+  -webkit-tap-highlight-color: transparent;
 }
 
 body {
@@ -34,22 +43,209 @@ body {
 }
 
 ::selection {
-  background-color: var(--highlight);
+  background-color: var(--highlight-soft);
   color: var(--foreground);
 }
 
-/* Subtle notebook grid for Smart Board & Opening Screen */
-.bg-paper-grid {
-  background-color: var(--background);
+/* Warm sunlit editorial paper canvas — inviting, tactile, zero harsh white glare */
+.bg-crackly-canvas {
+  background-color: #faf5eb;
   background-image:
-    linear-gradient(to right, rgba(26, 26, 26, 0.045) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(26, 26, 26, 0.045) 1px, transparent 1px);
-  background-size: 28px 28px;
+    radial-gradient(ellipse 75% 45% at 50% -4%, rgba(253, 224, 71, 0.22), transparent 65%),
+    radial-gradient(ellipse 45% 35% at 92% 18%, rgba(251, 191, 36, 0.11), transparent 60%),
+    radial-gradient(ellipse 45% 35% at 8% 24%, rgba(147, 197, 253, 0.12), transparent 60%),
+    radial-gradient(rgba(24, 23, 21, 0.045) 0.75px, transparent 0.75px);
+  background-size: 100% 100%, 100% 100%, 100% 100%, 26px 26px;
 }
 
-/* Dotted notebook texture for notes & revision cards */
+/* Dark Obsidian Dotted Notebook — Crackly Classroom Signature Surface */
+.bg-dark-notebook {
+  background-color: #0b0f17;
+  background-image:
+    radial-gradient(ellipse 65% 35% at 50% 0%, rgba(37, 99, 235, 0.14), transparent 65%),
+    radial-gradient(rgba(148, 163, 184, 0.14) 1px, transparent 1px);
+  background-size: 100% 100%, 24px 24px;
+}
+
+.bg-dark-sheet {
+  background-color: #111622;
+  background-image: radial-gradient(rgba(148, 163, 184, 0.1) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+/* Handwritten marker swipe for dark notebook headings */
+.marker-heading-blue {
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  padding: 0.04em 0.34em 0.08em;
+  border-radius: 8px;
+  background-image: linear-gradient(
+    102deg,
+    rgba(37, 99, 235, 0.34) 0%,
+    rgba(56, 189, 248, 0.22) 100%
+  );
+}
+
+.marker-heading-amber {
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  padding: 0.04em 0.34em 0.08em;
+  border-radius: 8px;
+  background-image: linear-gradient(
+    102deg,
+    rgba(245, 158, 11, 0.32) 0%,
+    rgba(251, 191, 36, 0.18) 100%
+  );
+}
+
+/* Teacher pen wavy underlines */
+.wavy-blue {
+  text-decoration-line: underline;
+  text-decoration-style: wavy;
+  text-decoration-color: #38bdf8;
+  text-decoration-thickness: 1.8px;
+  text-underline-offset: 4px;
+}
+
+.wavy-amber {
+  text-decoration-line: underline;
+  text-decoration-style: wavy;
+  text-decoration-color: #fbbf24;
+  text-decoration-thickness: 1.8px;
+  text-underline-offset: 4px;
+}
+
+.wavy-emerald {
+  text-decoration-line: underline;
+  text-decoration-style: wavy;
+  text-decoration-color: #34d399;
+  text-decoration-thickness: 1.8px;
+  text-underline-offset: 4px;
+}
+
+/* Soft notebook grid — used inside Classroom & Smart Board */
+.bg-paper-grid {
+  background-color: #fffdf9;
+  background-image:
+    linear-gradient(to right, rgba(24, 23, 21, 0.035) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(24, 23, 21, 0.035) 1px, transparent 1px);
+  background-size: 26px 26px;
+}
+
+/* Fine dotted journal canvas for diagrams */
 .bg-paper-dots {
-  background-color: var(--background);
-  background-image: radial-gradient(rgba(26, 26, 26, 0.1) 1px, transparent 1px);
+  background-color: #fdfaf3;
+  background-image: radial-gradient(rgba(24, 23, 21, 0.09) 1px, transparent 1px);
   background-size: 20px 20px;
+}
+
+/* Warm textbook highlighter marker */
+.highlighter-mark {
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  padding-inline: 0.16em;
+  border-radius: 5px;
+  background-image: linear-gradient(
+    to top,
+    #fef08a 0%,
+    #fef08a 42%,
+    transparent 42%
+  );
+}
+
+.highlighter-mint {
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  padding-inline: 0.2em;
+  border-radius: 5px;
+  background-color: #d9f9e6;
+}
+
+.highlighter-sky {
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  padding-inline: 0.2em;
+  border-radius: 5px;
+  background-color: #dbeafe;
+}
+
+.highlighter-lavender {
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  padding-inline: 0.2em;
+  border-radius: 5px;
+  background-color: #ede9fe;
+}
+
+/* Tactile floating desk shadows */
+.shadow-soft {
+  box-shadow:
+    0 1px 2px rgba(45, 34, 18, 0.05),
+    0 10px 28px -14px rgba(45, 34, 18, 0.11);
+}
+
+.shadow-notebook {
+  box-shadow:
+    0 2px 4px rgba(45, 34, 18, 0.04),
+    0 24px 64px -22px rgba(45, 34, 18, 0.18),
+    0 0 0 1px rgba(45, 34, 18, 0.07);
+}
+
+/* Safe-area padding for mobile gesture bars */
+.pb-safe {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+/* Smooth lightweight marquee */
+@keyframes crackly-marquee {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.animate-crackly-marquee {
+  display: flex;
+  width: max-content;
+  animation: crackly-marquee 34s linear infinite;
+}
+
+.animate-crackly-marquee:hover {
+  animation-play-state: paused;
+}
+
+/* Voice bar pulse */
+@keyframes crackly-voice-bar {
+  0%,
+  100% {
+    transform: scaleY(0.3);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.animate-voice-bar {
+  transform-origin: bottom;
+  animation: crackly-voice-bar 0.8s ease-in-out infinite;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .animate-crackly-marquee,
+  .animate-voice-bar {
+    animation: none;
+  }
 }
