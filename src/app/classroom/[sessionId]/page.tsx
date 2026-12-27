@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
 import { AuthButton } from "@/components/auth/AuthButton";
 import {
+  AlertTriangle,
   ArrowLeft,
   CalendarClock,
   Camera,
@@ -73,6 +74,13 @@ import { getClassAwareQuickTopics } from "@/data/syllabus";
 import { TEACHERS } from "@/data/teachers";
 import { useVoiceInput } from "@/hooks/useVoiceInput";
 import {
+  parseCanonicalLessonPayload,
+  toPdfExportView,
+  toWrapUpView,
+  type VerificationStatus,
+  type VisualGate,
+} from "@/lib/lessonContract";
+import {
   deleteLessonRecord,
   getLastActiveLessonId,
   loadAllSavedLessons,
@@ -94,8 +102,18 @@ import {
   getDailyQuotaState,
   type DailyQuotaState,
 } from "@/lib/plans";
+import {
+  analyzeProblem,
+  type ProblemGuardResult,
+} from "@/lib/problemGuard";
 import { getTodayTimetableProgress } from "@/lib/timetableDb";
+import {
+  getVoiceLocalePolicy,
+  runDecoupledSpeechTask,
+  verbalizeMathForTts,
+} from "@/lib/ttsRules";
 import { cn } from "@/lib/utils";
+import { resolveVisualGate } from "@/lib/visualGate";
 import { useAppStore } from "@/store/useAppStore";
 import type { LanguageMode, TeacherId } from "@/types/curriculum";
 import type {
@@ -115,9 +133,24 @@ const SPEED_OPTIONS = [0.9, 1, 1.15, 1.3] as const;
 const BEAT_GAP_MS = 380;
 const STEP_GAP_MS = 850;
 const WRAPUP_GAP_MS = 1000;
+const TTS_FETCH_TIMEOUT_MS = 8000;
 
 const MATTE_MATH_SURFACE =
   "crackly-dark-math [&_strong]:!text-white [&_strong]:font-semibold [&_b]:!text-white [&_.text-slate-950]:!text-white [&_.text-slate-900]:!text-[#F4F4F0] [&_.text-slate-800]:!text-[#E4E4E7] [&_.text-slate-700]:!text-[#D4D4D8] [&_.text-blue-700]:!text-[#C7D2FE] [&_.text-blue-600]:!text-[#C7D2FE] [&_code]:!bg-white/[0.08] [&_code]:!text-[#C7D2FE]";
+
+interface LessonContractMeta {
+  problemSpec: ProblemGuardResult["problemSpec"];
+  verificationStatus: VerificationStatus;
+  singularityRoots: number[];
+  singularityReason: string | null;
+  validatorWarning: ProblemGuardResult["validatorWarning"];
+  visualGate: VisualGate;
+  visualBlockedReason: string | null;
+}
+
+type WithContractMeta<T> = T & {
+  contractMeta?: LessonContractMeta;
+};
 
 interface WebSearchSource {
   title: string;
@@ -404,6 +437,162 @@ function shouldUseValidatedFullMathSolve(
   return hasMathProblemCue || (isMathSubject && /\\int|∫/.test(topic));
 }
 
+function resolveLessonContractMeta(
+  topicQuery: string,
+  classLevel: number,
+  subject: string,
+  language: LanguageMode,
+  serverMeta?: LessonContractMeta | null
+): LessonContractMeta {
+  if (serverMeta) return serverMeta;
+  const guard = analyzeProblem({
+    prompt: topicQuery,
+    classLevel,
+    subject,
+    language,
+  });
+  const visual = resolveVisualGate(
+    guard.problemSpec,
+    guard.initialVerificationStatus
+  );
+  return {
+    problemSpec: guard.problemSpec,
+    verificationStatus: guard.initialVerificationStatus,
+    singularityRoots: guard.singularityRoots,
+    singularityReason: guard.singularityReason,
+    validatorWarning: guard.validatorWarning,
+    visualGate: visual.gate,
+    visualBlockedReason: visual.blockedReason,
+  };
+}
+
+/**
+ * Enforces Phase 1 Single-Source-of-Truth Answer-Lock:
+ * - Unbounded / ill-posed problems can never lock a fabricated finite answer or misleading visual.
+ * - Validated answers stay strictly synchronized across Wrap-Up, NotesDrawer, and PDF export.
+ */
+function applyContractLockToPlan(
+  plan: LessonPlan,
+  meta: LessonContractMeta
+): LessonPlan {
+  if (
+    meta.verificationStatus === "unbounded_or_ill_posed" &&
+    meta.singularityReason
+  ) {
+    return {
+      ...plan,
+      finalAnswer: null,
+      verificationNote: meta.singularityReason,
+      needsDiagram: false,
+      examNotes: {
+        ...plan.examNotes,
+        examAnswer: meta.singularityReason,
+      },
+    };
+  }
+
+  const trimmedFinal = plan.finalAnswer?.trim() ?? "";
+  if (trimmedFinal.length > 0 && plan.examNotes.examAnswer !== trimmedFinal) {
+    return {
+      ...plan,
+      finalAnswer: trimmedFinal,
+      examNotes: {
+        ...plan.examNotes,
+        examAnswer: trimmedFinal,
+      },
+    };
+  }
+
+  return plan;
+}
+
+function buildCanonicalContractViews(
+  record: SavedLessonRecord,
+  meta: LessonContractMeta,
+  isComplete: boolean
+) {
+  try {
+    const rawMathStatus = String(record.plan.mathVerification?.status ?? "");
+    const effectiveStatus: VerificationStatus =
+      meta.verificationStatus === "unbounded_or_ill_posed"
+        ? "unbounded_or_ill_posed"
+        : meta.verificationStatus === "not_applicable"
+          ? "not_applicable"
+          : rawMathStatus === "verified" || rawMathStatus === "passed"
+            ? "verified"
+            : "needs_review";
+
+    const steps = record.plan.steps.map((s, idx) => {
+      const boardLatex = [
+        s.mathLatex ?? "",
+        ...(s.beats?.map((b) => b.mathLatex ?? "") ?? []),
+      ]
+        .map((m) => m.trim())
+        .filter(Boolean);
+
+      return {
+        stepIndex: Math.max(1, s.stepNumber || idx + 1),
+        title: s.boardHeading?.trim() || s.title?.trim() || `Section ${idx + 1}`,
+        boardLatex,
+        subtitleText:
+          s.explanation?.trim() ||
+          s.speech?.trim() ||
+          s.title?.trim() ||
+          "Step summary",
+        narrationText:
+          s.speech?.trim() ||
+          s.explanation?.trim() ||
+          s.title?.trim() ||
+          "Step narration",
+        visualGate: meta.visualGate,
+      };
+    });
+
+    const isUnbounded = effectiveStatus === "unbounded_or_ill_posed";
+    const singularityReason = isUnbounded
+      ? meta.singularityReason ||
+        "Horizontal tangent or domain singularity causes the expression to diverge."
+      : null;
+
+    const lockedAnswerPlain = isUnbounded
+      ? singularityReason!
+      : record.plan.finalAnswer?.trim() ||
+        record.plan.summary?.trim() ||
+        record.plan.title;
+
+    const payload = parseCanonicalLessonPayload({
+      schemaVersion: 1,
+      sessionId: record.id,
+      problemSpec: meta.problemSpec,
+      steps,
+      finalVerdict: {
+        status: effectiveStatus,
+        lockedAnswerLatex: isUnbounded
+          ? null
+          : record.plan.finalAnswer?.trim() || null,
+        lockedAnswerPlain,
+        reasoningSummary:
+          record.plan.verificationNote?.trim() ||
+          record.plan.summary?.trim() ||
+          record.plan.title,
+        singularityReason,
+        validatorWarning:
+          effectiveStatus === "not_applicable" ? null : meta.validatorWarning,
+      },
+      verificationStatus: effectiveStatus,
+      isComplete: Boolean(isComplete && steps.length > 0),
+    });
+
+    return {
+      payload,
+      wrapUp: toWrapUpView(payload),
+      pdf: toPdfExportView(payload),
+    };
+  } catch {
+    return null;
+  }
+}
+
 function FormattedWebAnswer({ text }: { text: string }) {
   const lines = text
     .split("\n")
@@ -490,6 +679,7 @@ export default function ClassroomPage() {
   const suppressAutoSpeakRef = useRef(false);
   const historyRef = useRef<SavedLessonRecord[]>([]);
   const roadmapsRef = useRef<Record<string, LessonRoadmap>>({});
+  const contractMetaRef = useRef<Record<string, LessonContractMeta>>({});
   const stepInFlightRef = useRef<Record<string, Promise<LessonStep | null>>>(
     {}
   );
@@ -566,6 +756,9 @@ export default function ClassroomPage() {
   const [roadmapsById, setRoadmapsById] = useState<
     Record<string, LessonRoadmap>
   >({});
+  const [contractMetaById, setContractMetaById] = useState<
+    Record<string, LessonContractMeta>
+  >({});
   const [loadingStepNumber, setLoadingStepNumber] = useState<number | null>(
     null
   );
@@ -619,6 +812,10 @@ export default function ClassroomPage() {
   useEffect(() => {
     roadmapsRef.current = roadmapsById;
   }, [roadmapsById]);
+
+  useEffect(() => {
+    contractMetaRef.current = contractMetaById;
+  }, [contractMetaById]);
 
   useEffect(() => {
     setMounted(true);
@@ -689,12 +886,48 @@ export default function ClassroomPage() {
     displaySubject ?? "General"
   );
 
-  const activeRecord =
+  const rawActiveRecord =
     history.find((item) => item.id === activeRecordId) ?? null;
+
+  const activeContractMeta = useMemo<LessonContractMeta | null>(() => {
+    if (!rawActiveRecord) return null;
+    const cached = contractMetaById[rawActiveRecord.id];
+    return resolveLessonContractMeta(
+      rawActiveRecord.topicQuery,
+      rawActiveRecord.plan.classLevel,
+      rawActiveRecord.plan.subject,
+      rawActiveRecord.language,
+      cached
+    );
+  }, [rawActiveRecord, contractMetaById]);
+
+  // Single locked record shared across Board, Wrap-Up, NotesDrawer, and PDF export
+  const activeRecord = useMemo<SavedLessonRecord | null>(() => {
+    if (!rawActiveRecord || !activeContractMeta) return rawActiveRecord;
+    const lockedPlan = applyContractLockToPlan(
+      rawActiveRecord.plan,
+      activeContractMeta
+    );
+    if (lockedPlan === rawActiveRecord.plan) return rawActiveRecord;
+    return {
+      ...rawActiveRecord,
+      plan: lockedPlan,
+    };
+  }, [rawActiveRecord, activeContractMeta]);
+
   const activePlan = activeRecord?.plan ?? null;
   const activeRoadmap = activeRecordId
     ? (roadmapsById[activeRecordId] ?? null)
     : null;
+
+  const canonicalViews = useMemo(() => {
+    if (!activeRecord || !activeContractMeta) return null;
+    return buildCanonicalContractViews(
+      activeRecord,
+      activeContractMeta,
+      lessonFinished
+    );
+  }, [activeRecord, activeContractMeta, lessonFinished]);
 
   const totalPlannedSteps = useMemo(() => {
     if (!activePlan) return 0;
@@ -1055,8 +1288,18 @@ export default function ClassroomPage() {
             }),
           });
 
-          const data = (await res.json()) as TeachStepApiResponse;
+          const data =
+            (await res.json()) as WithContractMeta<TeachStepApiResponse>;
           if (!res.ok || !data.ok) return null;
+
+          if (data.contractMeta) {
+            const meta = data.contractMeta;
+            contractMetaRef.current = {
+              ...contractMetaRef.current,
+              [recordId]: meta,
+            };
+            setContractMetaById((prev) => ({ ...prev, [recordId]: meta }));
+          }
 
           const newStep = data.step;
           setHistory((prev) =>
@@ -1166,36 +1409,61 @@ export default function ClassroomPage() {
             }),
           });
 
-          const data = (await res.json()) as TeachWrapupApiResponse;
+          const data =
+            (await res.json()) as WithContractMeta<TeachWrapupApiResponse>;
           if (!res.ok || !data.ok) return null;
+
+          const resolvedMeta = resolveLessonContractMeta(
+            latestRec.topicQuery,
+            latestRec.plan.classLevel,
+            latestRec.plan.subject,
+            latestRec.language,
+            data.contractMeta ?? contractMetaRef.current[recordId]
+          );
+
+          contractMetaRef.current = {
+            ...contractMetaRef.current,
+            [recordId]: resolvedMeta,
+          };
+          setContractMetaById((prev) => ({
+            ...prev,
+            [recordId]: resolvedMeta,
+          }));
 
           const w = data.wrapup;
           setHistory((prev) =>
             prev.map((rec) => {
               if (rec.id !== recordId) return rec;
+              const mergedPlan: LessonPlan = {
+                ...rec.plan,
+                finalAnswer: w.finalAnswer ?? rec.plan.finalAnswer,
+                verificationNote:
+                  w.verificationNote ?? rec.plan.verificationNote,
+                mathVerification:
+                  w.mathVerification ?? rec.plan.mathVerification ?? null,
+                workedExample: w.workedExample ?? rec.plan.workedExample,
+                examNotes: w.examNotes,
+                keyTerms:
+                  w.keyTerms.length > 0 ? w.keyTerms : rec.plan.keyTerms,
+                quickChecks:
+                  w.quickChecks.length > 0
+                    ? w.quickChecks
+                    : rec.plan.quickChecks,
+                recapRows:
+                  w.recapRows.length > 0 ? w.recapRows : rec.plan.recapRows,
+                nextTopicSuggestion:
+                  w.nextTopicSuggestion ?? rec.plan.nextTopicSuggestion,
+              };
+
+              const lockedPlan = applyContractLockToPlan(
+                mergedPlan,
+                resolvedMeta
+              );
+
               const updated: SavedLessonRecord = {
                 ...rec,
                 updatedAt: Date.now(),
-                plan: {
-                  ...rec.plan,
-                  finalAnswer: w.finalAnswer ?? rec.plan.finalAnswer,
-                  verificationNote:
-                    w.verificationNote ?? rec.plan.verificationNote,
-                  mathVerification:
-                    w.mathVerification ?? rec.plan.mathVerification ?? null,
-                  workedExample: w.workedExample ?? rec.plan.workedExample,
-                  examNotes: w.examNotes,
-                  keyTerms:
-                    w.keyTerms.length > 0 ? w.keyTerms : rec.plan.keyTerms,
-                  quickChecks:
-                    w.quickChecks.length > 0
-                      ? w.quickChecks
-                      : rec.plan.quickChecks,
-                  recapRows:
-                    w.recapRows.length > 0 ? w.recapRows : rec.plan.recapRows,
-                  nextTopicSuggestion:
-                    w.nextTopicSuggestion ?? rec.plan.nextTopicSuggestion,
-                },
+                plan: lockedPlan,
               };
               void saveLessonRecord(updated);
               return updated;
@@ -1218,7 +1486,7 @@ export default function ClassroomPage() {
   );
 
   // =========================================================================
-  // VOICE NARRATION ENGINE (PLAY / PAUSE / RESUME / AUTO-ADVANCE)
+  // VOICE NARRATION ENGINE (DECOUPLED TIMEOUT + LANGUAGE-LOCKED FALLBACK)
   // =========================================================================
   const fetchAudioBlobUrl = useCallback(
     async (
@@ -1234,17 +1502,30 @@ export default function ClassroomPage() {
 
       const promise = (async (): Promise<string | null> => {
         try {
-          const res = await fetch("/api/speak", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ text, teacherId, language: langForVoice }),
-          });
-          if (!res.ok) return null;
-          const blob = await res.blob();
-          if (!audioCacheRef.current[cacheKey]) {
-            audioCacheRef.current[cacheKey] = URL.createObjectURL(blob);
-          }
-          return audioCacheRef.current[cacheKey];
+          const outcome = await runDecoupledSpeechTask<string | null>(
+            async (signal) => {
+              const res = await fetch("/api/speak", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                signal,
+                body: JSON.stringify({
+                  text,
+                  teacherId,
+                  language: langForVoice,
+                }),
+              });
+              if (!res.ok) return null;
+              const blob = await res.blob();
+              if (signal.aborted) return null;
+              if (!audioCacheRef.current[cacheKey]) {
+                audioCacheRef.current[cacheKey] = URL.createObjectURL(blob);
+              }
+              return audioCacheRef.current[cacheKey];
+            },
+            TTS_FETCH_TIMEOUT_MS
+          );
+
+          return outcome.ok ? outcome.value : null;
         } catch {
           return null;
         } finally {
@@ -1310,12 +1591,36 @@ export default function ClassroomPage() {
     void (async () => {
       const wrapup = await ensureWrapupLoaded(activeRecordId, true);
       const latestRec = historyRef.current.find((r) => r.id === activeRecordId);
-      const isProblemLesson = latestRec?.plan.mode === "problem";
+      if (!latestRec) {
+        setLessonFinished(false);
+        return;
+      }
+
+      const meta = resolveLessonContractMeta(
+        latestRec.topicQuery,
+        latestRec.plan.classLevel,
+        latestRec.plan.subject,
+        latestRec.language,
+        contractMetaRef.current[activeRecordId]
+      );
+
+      // Phase 1 Completion Gate: unbounded_or_ill_posed settles cleanly with locked null LaTeX + singularity explanation
+      if (meta.verificationStatus === "unbounded_or_ill_posed") {
+        setLessonFinished(true);
+        return;
+      }
+
+      if (meta.verificationStatus === "not_applicable") {
+        setLessonFinished(true);
+        return;
+      }
+
+      const isProblemLesson = latestRec.plan.mode === "problem";
       const finalAnswer =
-        wrapup?.finalAnswer ?? latestRec?.plan.finalAnswer ?? null;
+        wrapup?.finalAnswer ?? latestRec.plan.finalAnswer ?? null;
       const verificationStatus =
         wrapup?.mathVerification?.status ??
-        latestRec?.plan.mathVerification?.status ??
+        latestRec.plan.mathVerification?.status ??
         null;
 
       if (!isProblemLesson) {
@@ -1393,7 +1698,14 @@ export default function ClassroomPage() {
         return;
       }
       window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(text);
+      const policy = getVoiceLocalePolicy(langForVoice);
+      const spokenText = verbalizeMathForTts(text, langForVoice);
+      if (!spokenText) {
+        onDone?.();
+        return;
+      }
+
+      const utterance = new SpeechSynthesisUtterance(spokenText);
       const voices = window.speechSynthesis.getVoices();
       const preferHindi =
         langForVoice === "hindi" || langForVoice === "hinglish";
@@ -1401,13 +1713,17 @@ export default function ClassroomPage() {
         voices.find((v) =>
           preferHindi
             ? v.lang.toLowerCase().startsWith("hi")
-            : v.lang.toLowerCase() === "en-in"
+            : v.lang.toLowerCase() === policy.primaryBcp47.toLowerCase()
         ) ??
-        voices.find((v) => v.lang.toLowerCase().startsWith("en")) ??
+        voices.find((v) =>
+          policy.fallbackBcp47.some((loc) =>
+            v.lang.toLowerCase().startsWith(loc.split("-")[0].toLowerCase())
+          )
+        ) ??
         voices[0];
       if (preferred) utterance.voice = preferred;
-      utterance.lang = preferHindi ? "hi-IN" : "en-IN";
-      utterance.rate = playbackRate;
+      utterance.lang = preferHindi ? "hi-IN" : policy.primaryBcp47;
+      utterance.rate = playbackRate * policy.defaultRate;
       utterance.onstart = () => {
         setIsSpeaking(true);
         setIsPaused(false);
@@ -1421,6 +1737,7 @@ export default function ClassroomPage() {
       utterance.onerror = () => {
         setIsSpeaking(false);
         setIsPaused(false);
+        onDone?.();
       };
       window.speechSynthesis.speak(utterance);
     },
@@ -1688,6 +2005,19 @@ export default function ClassroomPage() {
       setActiveRecordId(rec.id);
       setLastActiveLessonId(rec.id);
 
+      const meta = resolveLessonContractMeta(
+        rec.topicQuery,
+        rec.plan.classLevel,
+        rec.plan.subject,
+        rec.language,
+        contractMetaRef.current[rec.id]
+      );
+      contractMetaRef.current = {
+        ...contractMetaRef.current,
+        [rec.id]: meta,
+      };
+      setContractMetaById((prev) => ({ ...prev, [rec.id]: meta }));
+
       const safeStepIdx = Math.min(
         Math.max(0, rec.lastStageIndex ?? 0),
         Math.max(0, rec.plan.steps.length - 1)
@@ -1707,6 +2037,7 @@ export default function ClassroomPage() {
       setExpandedBreakdowns({});
 
       if (
+        meta.verificationStatus !== "unbounded_or_ill_posed" &&
         rec.plan.needsDiagram &&
         !rec.plan.visualSpec &&
         !rec.diagramUrl &&
@@ -1807,7 +2138,8 @@ export default function ClassroomPage() {
           examMode: storeNow.examMode,
         }),
       });
-      const fullData = (await fullRes.json()) as TeachApiResponse;
+      const fullData =
+        (await fullRes.json()) as WithContractMeta<TeachApiResponse>;
       if (myReqId !== requestIdRef.current) return;
       if (!fullRes.ok || !fullData.ok) {
         setErrorInfo(!fullData.ok ? fullData.message : copy.loadFailFallback);
@@ -1817,26 +2149,42 @@ export default function ClassroomPage() {
       setQuota(consumeDailyDoubt());
       const now = Date.now();
       const recordId = `ai_${now.toString(36)}`;
+      const contractMeta = resolveLessonContractMeta(
+        clean,
+        targetClassLevel,
+        fullData.lesson.subject || targetSubject,
+        targetLang,
+        fullData.contractMeta
+      );
+
+      const isUnbounded =
+        contractMeta.verificationStatus === "unbounded_or_ill_posed";
       const wantsVisualDiagram =
+        !isUnbounded &&
         !fullData.lesson.visualSpec &&
         (fullData.lesson.needsDiagram ||
           /\b(ray\s+diagram|convex\s+lens|concave\s+lens|capacitor|resistor|circuit|projectile|draw\s+a|labelled\s+diagram)\b/i.test(
             clean
           ));
 
+      const lockedPlan = applyContractLockToPlan(
+        {
+          ...fullData.lesson,
+          needsDiagram: wantsVisualDiagram,
+          classLevel: targetClassLevel,
+        },
+        contractMeta
+      );
+
       const record: SavedLessonRecord = {
         id: recordId,
         topicQuery: clean,
         language: targetLang,
         model: fullData.model,
-        plan: {
-          ...fullData.lesson,
-          needsDiagram: wantsVisualDiagram,
-          classLevel: targetClassLevel,
-        },
+        plan: lockedPlan,
         diagramUrl: null,
         diagramError: null,
-        diagramLoading: wantsVisualDiagram,
+        diagramLoading: lockedPlan.needsDiagram,
         createdAt: now,
         updatedAt: now,
         starred: false,
@@ -1846,6 +2194,11 @@ export default function ClassroomPage() {
         stepDoubts: {},
       };
 
+      contractMetaRef.current = {
+        ...contractMetaRef.current,
+        [recordId]: contractMeta,
+      };
+      setContractMetaById((prev) => ({ ...prev, [recordId]: contractMeta }));
       historyRef.current = [record, ...historyRef.current];
       setHistory((prev) => [record, ...prev]);
       setActiveRecordId(recordId);
@@ -1856,8 +2209,8 @@ export default function ClassroomPage() {
       setRevealedBeatCount(1);
       setNotesTab("notes");
       void saveLessonRecord(record);
-      if (wantsVisualDiagram) {
-        void fetchDiagramForRecord(recordId, record.plan, clean);
+      if (lockedPlan.needsDiagram) {
+        void fetchDiagramForRecord(recordId, lockedPlan, clean);
       }
     };
 
@@ -1883,7 +2236,8 @@ export default function ClassroomPage() {
           examMode: storeNow.examMode,
         }),
       });
-      const roadmapData = (await roadmapRes.json()) as TeachRoadmapApiResponse;
+      const roadmapData =
+        (await roadmapRes.json()) as WithContractMeta<TeachRoadmapApiResponse>;
       if (myReqId !== requestIdRef.current) return;
 
       if (!roadmapRes.ok || !roadmapData.ok) {
@@ -1930,7 +2284,8 @@ export default function ClassroomPage() {
           diagramFocusHint: firstOutline.diagramFocus ?? null,
         }),
       });
-      const step1Data = (await step1Res.json()) as TeachStepApiResponse;
+      const step1Data =
+        (await step1Res.json()) as WithContractMeta<TeachStepApiResponse>;
       if (myReqId !== requestIdRef.current) return;
       if (!step1Res.ok || !step1Data.ok) {
         setErrorInfo(!step1Data.ok ? step1Data.message : copy.loadFailFallback);
@@ -1941,17 +2296,28 @@ export default function ClassroomPage() {
 
       const now = Date.now();
       const recordId = `ai_${now.toString(36)}`;
+      const contractMeta = resolveLessonContractMeta(
+        clean,
+        targetClassLevel,
+        roadmap.subject || targetSubject,
+        targetLang,
+        step1Data.contractMeta ?? roadmapData.contractMeta
+      );
+
+      const isUnbounded =
+        contractMeta.verificationStatus === "unbounded_or_ill_posed";
       const wantsVisualDiagram =
+        !isUnbounded &&
         !roadmap.visualSpec &&
         (roadmap.needsDiagram ||
           /\b(ray\s+diagram|convex\s+lens|concave\s+lens|capacitor|resistor|circuit|projectile|draw\s+a|labelled\s+diagram)\b/i.test(
             clean
           ));
 
-      const initialPlan: LessonPlan = {
+      const rawInitialPlan: LessonPlan = {
         mode: roadmap.mode,
         syllabusCheck: roadmap.syllabusCheck,
-        visualSpec: roadmap.visualSpec ?? null,
+        visualSpec: isUnbounded ? null : (roadmap.visualSpec ?? null),
         title: roadmap.title,
         subject: roadmap.subject,
         classLevel: targetClassLevel,
@@ -1960,9 +2326,9 @@ export default function ClassroomPage() {
         conceptIntuition: roadmap.conceptIntuition ?? null,
         givenData: roadmap.givenData ?? [],
         finalAnswer: null,
-        verificationNote: null,
+        verificationNote: isUnbounded ? contractMeta.singularityReason : null,
         mathVerification:
-          roadmap.mode === "problem"
+          roadmap.mode === "problem" && !isUnbounded
             ? {
                 status: "validation_pending",
                 summary:
@@ -1988,7 +2354,7 @@ export default function ClassroomPage() {
         examNotes: {
           coreDefinition: roadmap.summary,
           flowSummary: roadmap.steps.map((s) => s.title),
-          examAnswer: null,
+          examAnswer: isUnbounded ? contractMeta.singularityReason : null,
           keyFormulas: [],
           comparisonTitle: null,
           comparisonHeaders: [],
@@ -2005,6 +2371,8 @@ export default function ClassroomPage() {
         nextTopicSuggestion: roadmap.nextTopicSuggestion ?? null,
       };
 
+      const initialPlan = applyContractLockToPlan(rawInitialPlan, contractMeta);
+
       const record: SavedLessonRecord = {
         id: recordId,
         topicQuery: clean,
@@ -2013,7 +2381,7 @@ export default function ClassroomPage() {
         plan: initialPlan,
         diagramUrl: null,
         diagramError: null,
-        diagramLoading: wantsVisualDiagram,
+        diagramLoading: initialPlan.needsDiagram,
         createdAt: now,
         updatedAt: now,
         starred: false,
@@ -2023,6 +2391,11 @@ export default function ClassroomPage() {
         stepDoubts: {},
       };
 
+      contractMetaRef.current = {
+        ...contractMetaRef.current,
+        [recordId]: contractMeta,
+      };
+      setContractMetaById((prev) => ({ ...prev, [recordId]: contractMeta }));
       roadmapsRef.current = { ...roadmapsRef.current, [recordId]: roadmap };
       setRoadmapsById((prev) => ({ ...prev, [recordId]: roadmap }));
       historyRef.current = [record, ...historyRef.current];
@@ -2036,7 +2409,7 @@ export default function ClassroomPage() {
       setNotesTab("notes");
       void saveLessonRecord(record);
 
-      if (wantsVisualDiagram) {
+      if (initialPlan.needsDiagram) {
         void fetchDiagramForRecord(recordId, initialPlan, clean);
       }
     } catch (err) {
@@ -2652,7 +3025,16 @@ export default function ClassroomPage() {
   const handleCopyNotes = async () => {
     if (!activeRecord) return;
     try {
-      await navigator.clipboard.writeText(buildPlainTextNotes(activeRecord));
+      let plainNotes = buildPlainTextNotes(activeRecord);
+      if (
+        canonicalViews?.pdf.meta.verificationStatus ===
+          "unbounded_or_ill_posed" &&
+        canonicalViews.pdf.singularityReason &&
+        !plainNotes.includes(canonicalViews.pdf.singularityReason)
+      ) {
+        plainNotes += `\n\nVerification Notice (Unbounded / Ill-Posed):\n${canonicalViews.pdf.singularityReason}`;
+      }
+      await navigator.clipboard.writeText(plainNotes);
       setCopied(true);
       setToast(ui.copiedToast);
       window.setTimeout(() => setCopied(false), 1800);
@@ -2832,6 +3214,31 @@ export default function ClassroomPage() {
   const showVoiceDock = Boolean(
     activePlan && activeRecord && !loading && viewMode !== "overview"
   );
+
+  const renderContractSingularityBanner = () => {
+    if (
+      loading ||
+      !activeContractMeta ||
+      activeContractMeta.verificationStatus !== "unbounded_or_ill_posed" ||
+      !activeContractMeta.singularityReason
+    ) {
+      return null;
+    }
+
+    return (
+      <div className="mx-auto mb-4 flex w-full max-w-3xl items-start gap-3 rounded-xl border border-amber-400/35 bg-amber-500/10 px-4 py-3 text-left text-amber-100">
+        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+        <div className="min-w-0 flex-1 space-y-1">
+          <p className="text-xs font-semibold uppercase tracking-wider text-amber-300">
+            Unbounded / Domain Singularity Detected
+          </p>
+          <p className="text-xs leading-relaxed text-amber-100/90">
+            {activeContractMeta.singularityReason}
+          </p>
+        </div>
+      </div>
+    );
+  };
 
   const renderVoiceDockStrip = () => {
     if (!showVoiceDock) return null;
@@ -3352,6 +3759,8 @@ export default function ClassroomPage() {
                 </div>
               )}
 
+              {renderContractSingularityBanner()}
+
               {errorInfo && (
                 <div className="mx-auto mb-4 flex w-full max-w-3xl flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-100">
                   <div className="min-w-0 flex-1">
@@ -3717,73 +4126,76 @@ export default function ClassroomPage() {
               </div>
             ) : (
               /* FOCUS MODE OR OVERVIEW MODE */
-              <BeatStreamBoard
-                plan={activePlan}
-                roadmap={activeRoadmap}
-                topicQuery={activeRecord.topicQuery}
-                language={activeRecord.language}
-                teacherName={teacherDisplayName}
-                viewMode={viewMode}
-                unlockedStepCount={unlockedStepCount}
-                activeStepIndex={activeStepIndex}
-                activeBeatIndex={activeBeatIndex}
-                revealedBeatCount={revealedBeatCount}
-                loadingStepNumber={loadingStepNumber}
-                wrapupLoading={wrapupLoading}
-                wrapupUnlocked={wrapupUnlocked}
-                lessonFinished={lessonFinished}
-                isSpeaking={isSpeaking}
-                voiceLoading={voiceLoading}
-                deepDetailMode={deepDetailMode}
-                expandedBreakdowns={expandedBreakdowns}
-                diagramUrl={activeRecord.diagramUrl}
-                diagramLoading={activeRecord.diagramLoading}
-                diagramError={activeRecord.diagramError}
-                quizAnswers={quizAnswers}
-                ui={ui}
-                onSelectStep={(idx) => void navigateToStep(idx, 0, true)}
-                onPlayBeat={handlePlayBeat}
-                onTogglePlayPause={handleTogglePlayPause}
-                onRevealAllBeatsInStep={(idx) => {
-                  const stepObj = activePlan.steps[idx];
-                  if (!stepObj) return;
-                  setRevealedBeatCount(
-                    getStepBeats(stepObj, activeRecord.language).length
-                  );
-                }}
-                onToggleBreakdown={(stepNum) =>
-                  setExpandedBreakdowns((prev) => ({
-                    ...prev,
-                    [stepNum]: !prev[stepNum],
-                  }))
-                }
-                onRegenerateDiagram={() =>
-                  void fetchDiagramForRecord(
-                    activeRecord.id,
-                    activePlan,
-                    activeRecord.topicQuery
-                  )
-                }
-                onZoomDiagram={() => setZoomOpen(true)}
-                onSelectQuizOption={handleSelectQuizOption}
-                onReplayLesson={() => {
-                  lastSpokenKeyRef.current = null;
-                  setWrapupUnlocked(false);
-                  setLessonFinished(false);
-                  setUnlockedStepCount(1);
-                  setActiveStepIndex(0);
-                  setActiveBeatIndex(0);
-                  setRevealedBeatCount(1);
-                  setVoiceOn(true);
-                }}
-                onExportPdf={() => setNotesOpen(true)}
-                onStartPracticeTest={handleOpenPracticeTest}
-                onStartNextTopic={(nextTopic) => {
-                  void askTeacher(nextTopic, activeLang, false);
-                }}
-                onJumpToWrapup={openWrapupSection}
-                onExitOverview={() => setViewMode("board")}
-              />
+              <>
+                {renderContractSingularityBanner()}
+                <BeatStreamBoard
+                  plan={activePlan}
+                  roadmap={activeRoadmap}
+                  topicQuery={activeRecord.topicQuery}
+                  language={activeRecord.language}
+                  teacherName={teacherDisplayName}
+                  viewMode={viewMode}
+                  unlockedStepCount={unlockedStepCount}
+                  activeStepIndex={activeStepIndex}
+                  activeBeatIndex={activeBeatIndex}
+                  revealedBeatCount={revealedBeatCount}
+                  loadingStepNumber={loadingStepNumber}
+                  wrapupLoading={wrapupLoading}
+                  wrapupUnlocked={wrapupUnlocked}
+                  lessonFinished={lessonFinished}
+                  isSpeaking={isSpeaking}
+                  voiceLoading={voiceLoading}
+                  deepDetailMode={deepDetailMode}
+                  expandedBreakdowns={expandedBreakdowns}
+                  diagramUrl={activeRecord.diagramUrl}
+                  diagramLoading={activeRecord.diagramLoading}
+                  diagramError={activeRecord.diagramError}
+                  quizAnswers={quizAnswers}
+                  ui={ui}
+                  onSelectStep={(idx) => void navigateToStep(idx, 0, true)}
+                  onPlayBeat={handlePlayBeat}
+                  onTogglePlayPause={handleTogglePlayPause}
+                  onRevealAllBeatsInStep={(idx) => {
+                    const stepObj = activePlan.steps[idx];
+                    if (!stepObj) return;
+                    setRevealedBeatCount(
+                      getStepBeats(stepObj, activeRecord.language).length
+                    );
+                  }}
+                  onToggleBreakdown={(stepNum) =>
+                    setExpandedBreakdowns((prev) => ({
+                      ...prev,
+                      [stepNum]: !prev[stepNum],
+                    }))
+                  }
+                  onRegenerateDiagram={() =>
+                    void fetchDiagramForRecord(
+                      activeRecord.id,
+                      activePlan,
+                      activeRecord.topicQuery
+                    )
+                  }
+                  onZoomDiagram={() => setZoomOpen(true)}
+                  onSelectQuizOption={handleSelectQuizOption}
+                  onReplayLesson={() => {
+                    lastSpokenKeyRef.current = null;
+                    setWrapupUnlocked(false);
+                    setLessonFinished(false);
+                    setUnlockedStepCount(1);
+                    setActiveStepIndex(0);
+                    setActiveBeatIndex(0);
+                    setRevealedBeatCount(1);
+                    setVoiceOn(true);
+                  }}
+                  onExportPdf={() => setNotesOpen(true)}
+                  onStartPracticeTest={handleOpenPracticeTest}
+                  onStartNextTopic={(nextTopic) => {
+                    void askTeacher(nextTopic, activeLang, false);
+                  }}
+                  onJumpToWrapup={openWrapupSection}
+                  onExitOverview={() => setViewMode("board")}
+                />
+              </>
             )}
           </main>
 
