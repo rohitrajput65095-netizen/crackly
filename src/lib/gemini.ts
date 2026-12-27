@@ -9,6 +9,7 @@ import {
   shouldUsePiTicks,
 } from "@/lib/graphEngine";
 import { validateMathSolution } from "@/lib/mathEval";
+import { analyzeProblem, type ProblemGuardResult } from "@/lib/problemGuard";
 import {
   LessonPlanSchema,
   LessonRoadmapSchema,
@@ -232,6 +233,26 @@ function buildCorrectionFeedback(
   ].join("\n");
 }
 
+function buildProblemGuardPromptBlock(guard: ProblemGuardResult): string {
+  if (
+    guard.initialVerificationStatus !== "unbounded_or_ill_posed" ||
+    !guard.singularityReason
+  ) {
+    return "";
+  }
+  return [
+    "CRITICAL MATHEMATICAL VERDICT (PRE-VERIFIED BY SYMBOLIC GUARD — DO NOT OVERRIDE):",
+    "Status: UNBOUNDED / ILL-POSED OPTIMIZATION OR TANGENT PROBLEM.",
+    `Verified Reason: ${guard.singularityReason}`,
+    "MANDATORY RULES FOR EVERY STEP, WRAP-UP, AND FINAL ANSWER:",
+    "- NEVER fabricate or claim a finite maximum value. NEVER claim that a stationary point with second derivative > 0 is a maximum.",
+    "- Derive the exact tangent equation, exact intercepts A and B, and exact Area(a) function step-by-step without altering any coefficient, sign, or denominator.",
+    "- Check A'(a) = 0 and A''(a) honestly: if A''(a) > 0 at a stationary point, state clearly that it gives the LOCAL MINIMUM area (NOT maximum).",
+    "- Explicitly prove WHY no finite maximum exists on the given domain (horizontal tangent f'(a) -> 0 causing division by zero and/or Area(a) -> +infinity as |a| -> infinity).",
+    "- Set finalAnswer to null and workedExample to null.",
+  ].join("\n");
+}
+
 function getTtsModelChain(): string[] {
   const envPrimary = process.env.GEMINI_TTS_MODEL?.trim();
   const candidates = [
@@ -360,7 +381,7 @@ function detectProblemInput(topic: string): boolean {
     );
 
   const hasProblemKeyword =
-    /\b(?:evaluate|solve|simplify|factori[sz]e|expand|maximize|minimize|maximise|minimise|subject\s+to|prove\s+that|show\s+that|verify\s+that|calculate|determine\s+the|compute\s+the|exact\s+value|area\s+(?:enclosed|bounded)|kya\s+hog[ia]|kitn[aei]\s+hog[aei]|nikal(?:o|ein|na)|hal\s+karo|gyat\s+karo|integrate|differentiate|drawn\s+at\s+random|at\s+random|bag\s+(?:i|ii|1|2)|contains?\s+\d+|coin\s+is\s+tossed|die\s+is\s+thrown|dice\s+are\s+thrown|card\s+is\s+drawn|first[-\s]?order|vapour\s+pressure|molar\s+mass|molarity|molality|osmotic)\b/i.test(
+    /\b(?:evaluate|solve|simplify|factori[sz]e|expand|maximize|minimize|maximise|minimise|subject\s+to|prove\s+that|show\s+that|verify\s+that|calculate|determine\s+the|compute\s+the|exact\s+value|area\s+(?:enclosed|bounded)|kya\s+hog[ia]|kitn[aei]\s+hog[aei]|nikal(?:o|ein|na)|hal\s+karo|gyat\s+karo|find\s+karo|maximum\s+kab|minimum\s+kab|integrate|differentiate|drawn\s+at\s+random|at\s+random|bag\s+(?:i|ii|1|2)|contains?\s+\d+|coin\s+is\s+tossed|die\s+is\s+thrown|dice\s+are\s+thrown|card\s+is\s+drawn|first[-\s]?order|vapour\s+pressure|molar\s+mass|molarity|molality|osmotic)\b/i.test(
       t
     );
 
@@ -520,7 +541,8 @@ function buildLessonSystemInstruction(
     req,
     isProblem,
     isFormulaSheet
-  )
+  ),
+  guardBlock = ""
 ): string {
   const teacherVoice =
     req.teacherId === "aarav"
@@ -585,6 +607,7 @@ function buildLessonSystemInstruction(
         "- Set mode='problem', needsDiagram=false, workedExample=null.",
         "- Copy exact question into 'problemStatement' (wrap math in $...$). Fill 'givenData' and a crisp 1-2 sentence 'conceptIntuition'.",
         "- Do NOT skip intermediate arithmetic, LCM, or fraction simplification inside 'mathLatex' before the final value.",
+        "- STEP-TO-STEP FORMULA CONTINUITY (MANDATORY): Every step MUST substitute the EXACT expression derived in the previous step. NEVER invent a new formula, alter a denominator, or contradict a previous step. Double-check the 2nd derivative sign: > 0 is ALWAYS a local MINIMUM (never maximum); < 0 is a local MAXIMUM.",
         "- VISUALS: LPP -> visualSpec.type='linear_program' (never function_plot). Area between 2 curves -> function_plot with expression & secondExpression + shadeFrom/shadeTo + keyPoints. Trig pi-bounds -> xPiTicks=true.",
         "- STRICT SEPARATION: Keep 'explanation' to 1-2 short plain sentences (NEVER put \\\\begin{aligned} or multi-line derivations inside 'explanation'!). Put ALL vertical derivations ONLY in 'mathLatex' using \\\\begin{aligned}...\\\\end{aligned} (NO $ or $$).",
         "- Wrap inline math in $...$ in all other text fields. Fill concise 'whyThisStep', 'realLifeExample' (1-line tip), 'verificationNote', 2 'commonMistakes', and 1-2 MCQs in 'quickChecks'.",
@@ -626,6 +649,7 @@ function buildLessonSystemInstruction(
     universalMathsBlock,
     pacingRule,
     modeRules,
+    guardBlock,
     "STRICT JSON & LATEX: Double-escape EVERY LaTeX backslash in JSON strings (\\\\frac, \\\\int, \\\\begin{aligned}). Inside 'mathLatex', write pure LaTeX only (NO $ or $$).",
     "Return ONLY valid JSON matching this schema ('steps' BEFORE 'finalAnswer'):",
     `{
@@ -2002,24 +2026,28 @@ function sanitizeLesson(
   isProblem: boolean,
   explicitDiagram: boolean,
   isFormulaSheet = false,
-  pacing?: LessonPacingConfig
+  pacing?: LessonPacingConfig,
+  guard?: ProblemGuardResult
 ): LessonPlan {
   const resolvedMode: LessonPlan["mode"] = isProblem ? "problem" : "concept";
+  const isUnbounded =
+    guard?.initialVerificationStatus === "unbounded_or_ill_posed";
   const sanitizedSteps = lesson.steps.map((step, idx) =>
     sanitizeSingleStep(step, idx, req.language)
   );
 
   const rawNeedsDiagram =
-    resolvedMode === "problem" || isFormulaSheet
+    resolvedMode === "problem" || isFormulaSheet || isUnbounded
       ? false
       : explicitDiagram || lesson.needsDiagram;
   const needsDiagram =
     rawNeedsDiagram &&
     !isAbstractTheoryTopic(req.topic, lesson.diagramTitle || lesson.title);
 
-  const resolvedVisual =
-    getValidatedVisualSpec(lesson.visualSpec, req.topic) ??
-    inferVisualFallback(req.topic);
+  const resolvedVisual = isUnbounded
+    ? null
+    : (getValidatedVisualSpec(lesson.visualSpec, req.topic) ??
+      inferVisualFallback(req.topic));
 
   return {
     ...lesson,
@@ -2046,12 +2074,15 @@ function sanitizeLesson(
       };
     }),
     finalAnswer:
-      resolvedMode === "problem"
+      resolvedMode === "problem" && !isUnbounded
         ? sanitizeFinalAnswer(lesson.finalAnswer)
         : null,
     verificationNote:
       resolvedMode === "problem"
-        ? cleanOptionalProse(lesson.verificationNote)
+        ? isUnbounded
+          ? (guard?.singularityReason ??
+            cleanOptionalProse(lesson.verificationNote))
+          : cleanOptionalProse(lesson.verificationNote)
         : null,
     needsDiagram,
     diagramTitle:
@@ -2075,23 +2106,29 @@ function sanitizeLesson(
         }
       : undefined,
     steps: sanitizedSteps,
-    workedExample: lesson.workedExample
-      ? {
-          title: cleanProseText(lesson.workedExample.title),
-          problem: cleanProseText(lesson.workedExample.problem),
-          steps: lesson.workedExample.steps.map((s) =>
-            cleanProseText(s).replace(/^step\s*\d+\s*[:.\-\u2013]\s*/i, "")
-          ),
-          finalAnswer:
-            sanitizeFinalAnswer(lesson.workedExample.finalAnswer) ??
-            cleanProseText(lesson.workedExample.finalAnswer),
-        }
-      : null,
+    workedExample:
+      resolvedMode === "problem" || isUnbounded
+        ? null
+        : lesson.workedExample
+          ? {
+              title: cleanProseText(lesson.workedExample.title),
+              problem: cleanProseText(lesson.workedExample.problem),
+              steps: lesson.workedExample.steps.map((s) =>
+                cleanProseText(s).replace(/^step\s*\d+\s*[:.\-\u2013]\s*/i, "")
+              ),
+              finalAnswer:
+                sanitizeFinalAnswer(lesson.workedExample.finalAnswer) ??
+                cleanProseText(lesson.workedExample.finalAnswer),
+            }
+          : null,
     examNotes: {
       ...lesson.examNotes,
       coreDefinition: cleanProseText(lesson.examNotes.coreDefinition),
       flowSummary: (lesson.examNotes.flowSummary ?? []).map(cleanProseText),
-      examAnswer: cleanOptionalProse(lesson.examNotes.examAnswer),
+      examAnswer:
+        isUnbounded && guard?.singularityReason
+          ? guard.singularityReason
+          : cleanOptionalProse(lesson.examNotes.examAnswer),
       keyFormulas: (lesson.examNotes.keyFormulas ?? []).map(
         (f) => cleanHighlightFormula(f) ?? cleanProseText(f)
       ),
@@ -2138,6 +2175,16 @@ export async function generateLessonRoadmapWithGemini(
   const pacing = classifyLessonPacing(req, isProblem, isFormulaSheet);
   const models = getTextModelChain();
 
+  const guard = analyzeProblem({
+    prompt: req.topic,
+    classLevel: req.classLevel,
+    subject: req.subject,
+    language: req.language,
+  });
+  const guardBlock = buildProblemGuardPromptBlock(guard);
+  const isUnbounded =
+    guard.initialVerificationStatus === "unbounded_or_ill_posed";
+
   const teacherName = req.teacherId === "aarav" ? "Aarav Sir" : "Ananya Ma'am";
   const langRule =
     req.language === "hindi"
@@ -2156,6 +2203,7 @@ export async function generateLessonRoadmapWithGemini(
         ? "MODE='concept': Set needsDiagram=true with a 2-4 word English diagramSearchQuery and 4-6 diagramLabels."
         : "MODE='concept': Set needsDiagram=true ONLY for concrete physical/anatomical/circuit/optical structures with an NCERT diagram; else false.",
     `SUBJECT ACCURACY: If "${req.topic}" clearly belongs to another NCERT subject than "${req.subject}", set "subject" to the true NCERT subject and syllabusCheck.status="different_subject".`,
+    guardBlock,
     "Also suggest 1 connected next NCERT chapter/topic in 'nextTopicSuggestion' (e.g. for Ohm's Law -> 'Current Electricity').",
     "STRICT JSON: Double-escape LaTeX backslashes. Return ONLY valid JSON matching:",
     `{
@@ -2195,7 +2243,9 @@ export async function generateLessonRoadmapWithGemini(
   ],
   "nextTopicSuggestion": string | null
 }`,
-  ].join("\n");
+  ]
+    .filter(Boolean)
+    .join("\n");
 
   const userPrompt = `Build a fast lesson roadmap for "${req.topic}" (Class ${req.classLevel}, ${req.subject}, ${req.examMode} mode, ${req.language}) with ${pacing.stepRange} steps (${pacing.durationLabel}).`;
 
@@ -2243,15 +2293,16 @@ export async function generateLessonRoadmapWithGemini(
         ? "problem"
         : "concept";
       const rawNeedsDiagram =
-        resolvedMode === "problem" || isFormulaSheet
+        resolvedMode === "problem" || isFormulaSheet || isUnbounded
           ? false
           : explicitDiagram || rm.needsDiagram;
       const needsDiagram =
         rawNeedsDiagram &&
         !isAbstractTheoryTopic(req.topic, rm.diagramTitle || rm.title);
-      const resolvedVisual =
-        getValidatedVisualSpec(rm.visualSpec, req.topic) ??
-        inferVisualFallback(req.topic);
+      const resolvedVisual = isUnbounded
+        ? null
+        : (getValidatedVisualSpec(rm.visualSpec, req.topic) ??
+          inferVisualFallback(req.topic));
 
       const sanitizedRoadmap: LessonRoadmap = {
         ...rm,
@@ -2347,6 +2398,16 @@ export async function generateLessonStepWithGemini(
   const pacing = getPacingConfigForTier(req.pacingTier, isProblem, false);
   const models = getTextModelChain();
 
+  const guard = analyzeProblem({
+    prompt: req.topic,
+    classLevel: req.classLevel,
+    subject: req.subject,
+    language: req.language,
+  });
+  const guardBlock = buildProblemGuardPromptBlock(guard);
+  const isUnbounded =
+    guard.initialVerificationStatus === "unbounded_or_ill_posed";
+
   const teacherVoice =
     req.teacherId === "aarav"
       ? "You are Aarav Sir — India's clearest, warmest NCERT/JEE/NEET mentor."
@@ -2374,13 +2435,14 @@ export async function generateLessonStepWithGemini(
       ? `DIAGRAM LABELS AVAILABLE: ${req.diagramLabels.join(", ")}. Set diagramFocus (step & beats) to an exact matching label name when relevant.`
       : "No external diagram labels — set diagramFocus to null.",
     isProblem
-      ? "PROBLEM MODE: Put complete vertical derivation steps in step.mathLatex using \\\\begin{aligned}...\\\\end{aligned} (NO $ or $$) without skipping arithmetic."
+      ? "PROBLEM MODE: Put complete vertical derivation steps in step.mathLatex using \\\\begin{aligned}...\\\\end{aligned} (NO $ or $$) without skipping arithmetic. Carry forward exact expressions from previous steps — NEVER invent a different formula or denominator."
       : "CONCEPT MODE: Keep explanation crisp (1-2 sentences) and put high-value memorable points in beats[].",
     ...(isProblem && isMath
       ? [
-          "CANONICAL EQUATION & SYNC LOCK (MANDATORY): Maintain ONE canonical mathematical expression per step. Verify consecutive equations are 100% equivalent before returning JSON. NEVER silently change coefficients, signs, exponents, variables, or trig identities (e.g. Area = (10 cos θ)(8 sin θ) = 80 sin θ cos θ = 40 sin(2θ), 1st derivative = 80 cos(2θ), 2nd derivative = -160 sin(2θ); NEVER emit 40 sin θ cos θ = 20 sin(2θ)). Smartboard mathLatex, explanation, beat.text, beat.speech, and voiceScript MUST all use the exact same canonical equations.",
+          "CANONICAL EQUATION & SYNC LOCK (MANDATORY): Maintain ONE canonical mathematical expression per step. Verify consecutive equations are 100% equivalent before returning JSON. NEVER silently change coefficients, signs, exponents, variables, denominators, or trig identities (e.g. Area = (10 cos θ)(8 sin θ) = 80 sin θ cos θ = 40 sin(2θ), 1st derivative = 80 cos(2θ), 2nd derivative = -160 sin(2θ); NEVER emit 40 sin θ cos θ = 20 sin(2θ)). Double-check 2nd derivative sign: > 0 is ALWAYS local MINIMUM, < 0 is local MAXIMUM. Smartboard mathLatex, explanation, beat.text, beat.speech, and voiceScript MUST all use the exact same canonical equations.",
         ]
       : []),
+    guardBlock,
     "ACCURACY: Double-check every sign, formula, unit, and NCERT fact. Double-escape EVERY LaTeX backslash in JSON strings.",
     "Return ONLY valid JSON matching this single-step schema:",
     `{
@@ -2416,7 +2478,9 @@ export async function generateLessonStepWithGemini(
     }
   ]
 }`,
-  ].join("\n");
+  ]
+    .filter(Boolean)
+    .join("\n");
 
   const userPrompt = [
     `Original Request: "${req.topic}"`,
@@ -2425,6 +2489,9 @@ export async function generateLessonStepWithGemini(
     req.previousStepTitles.length > 0
       ? `Already Covered: ${req.previousStepTitles.join(" -> ")} (do NOT repeat these).`
       : "This is Step 1 — start with an engaging 1-line hook.",
+    req.previousStepEquations && req.previousStepEquations.length > 0
+      ? `LOCKED PREVIOUS STEP EQUATIONS (USE EXACTLY — DO NOT ALTER DENOMINATORS OR COEFFICIENTS):\n${req.previousStepEquations.join("\n")}`
+      : "",
     req.diagramFocusHint ? `Diagram Focus Hint: ${req.diagramFocusHint}` : "",
   ]
     .filter(Boolean)
@@ -2472,7 +2539,7 @@ export async function generateLessonStepWithGemini(
       );
 
       // Step-level canonical math & board-to-narration validation gate (for-loop safe)
-      if (isProblem && isMath) {
+      if (isProblem && isMath && !isUnbounded) {
         const collectStepPayload = (s: LessonStep) => {
           const stepLatex = [
             s.mathLatex ?? "",
@@ -2507,7 +2574,13 @@ export async function generateLessonStepWithGemini(
 
         if (stepReport.status === "failed_validation") {
           console.warn(
-            "[step " + req.stepNumber + "-math-qa] " + model + " failed: " + stepReport.summary + " — retrying once."
+            "[step " +
+              req.stepNumber +
+              "-math-qa] " +
+              model +
+              " failed: " +
+              stepReport.summary +
+              " — retrying once."
           );
           const retryRaw = await generateJsonTextFast({
             ai,
@@ -2522,7 +2595,11 @@ export async function generateLessonStepWithGemini(
           });
 
           if (!retryRaw) {
-            lastError = new GeminiServiceError("INVALID_AI_OUTPUT", 502, stepReport.summary);
+            lastError = new GeminiServiceError(
+              "INVALID_AI_OUTPUT",
+              502,
+              stepReport.summary
+            );
             continue;
           }
 
@@ -2530,7 +2607,11 @@ export async function generateLessonStepWithGemini(
             safeParseAiJson(retryRaw)
           );
           if (!retryParsed.success) {
-            lastError = new GeminiServiceError("INVALID_AI_OUTPUT", 502, stepReport.summary);
+            lastError = new GeminiServiceError(
+              "INVALID_AI_OUTPUT",
+              502,
+              stepReport.summary
+            );
             continue;
           }
 
@@ -2551,9 +2632,19 @@ export async function generateLessonStepWithGemini(
 
           if (retryReport.status === "failed_validation") {
             console.warn(
-              "[step " + req.stepNumber + "-math-qa] " + model + " retry STILL failed: " + retryReport.summary + " — rejecting."
+              "[step " +
+                req.stepNumber +
+                "-math-qa] " +
+                model +
+                " retry STILL failed: " +
+                retryReport.summary +
+                " — rejecting."
             );
-            lastError = new GeminiServiceError("INVALID_AI_OUTPUT", 502, retryReport.summary);
+            lastError = new GeminiServiceError(
+              "INVALID_AI_OUTPUT",
+              502,
+              retryReport.summary
+            );
             continue;
           }
 
@@ -2606,6 +2697,16 @@ export async function generateLessonWrapupWithGemini(
   const isMath = isMathsRequest({ subject: req.subject, topic: req.topic });
   const models = getTextModelChain();
 
+  const guard = analyzeProblem({
+    prompt: req.topic,
+    classLevel: req.classLevel,
+    subject: req.subject,
+    language: req.language,
+  });
+  const guardBlock = buildProblemGuardPromptBlock(guard);
+  const isUnbounded =
+    guard.initialVerificationStatus === "unbounded_or_ill_posed";
+
   const langRule =
     req.language === "hindi"
       ? "Write explanations, recapRows, commonMistakes, memoryTrick, and quickChecks in natural Devanagari Hindi."
@@ -2618,8 +2719,9 @@ export async function generateLessonWrapupWithGemini(
     langRule,
     "Include 1-2 high-clarity conceptual MCQs in 'quickChecks' (test real understanding, not trivia), 3-5 crisp rows in 'recapRows' for a row-by-row summary table, 3-5 'keyTerms', complete 'examNotes', and 1 connected next NCERT topic in 'nextTopicSuggestion'.",
     isProblem
-      ? "PROBLEM MODE: Provide verified 'finalAnswer' and 1-line 'verificationNote'. Set workedExample=null."
+      ? "PROBLEM MODE: Provide verified 'finalAnswer' (or null if unbounded/ill-posed) and 1-line 'verificationNote'. ALWAYS set workedExample=null — NEVER re-solve the same problem inside workedExample."
       : "CONCEPT MODE: Set finalAnswer=null, verificationNote=null. Include workedExample ONLY if numerical/math concept fits cleanly; else null.",
+    guardBlock,
     "Wrap EVERY math/chemical formula in $...$ and double-escape LaTeX backslashes in JSON.",
     "Return ONLY valid JSON matching:",
     `{
@@ -2643,15 +2745,20 @@ export async function generateLessonWrapupWithGemini(
   "recapRows": [{ "concept": string, "keyPoint": string, "formulaOrExample": string | null }],
   "nextTopicSuggestion": string | null
 }`,
-  ].join("\n");
+  ]
+    .filter(Boolean)
+    .join("\n");
 
   const userPrompt = [
     `Topic: "${req.topic}"`,
     `Steps Taught: ${req.stepHeadings.join(" | ") || req.lessonTitle}`,
     req.stepMathLatex && req.stepMathLatex.length > 0
-      ? "Canonical Board Equations:\n" + req.stepMathLatex.slice(0, 8).join("\n")
+      ? "Canonical Board Equations:\n" +
+        req.stepMathLatex.slice(0, 8).join("\n")
       : "",
-    req.finalAnswer ? `Solved Answer Hint: ${req.finalAnswer}` : "",
+    req.finalAnswer && !isUnbounded
+      ? `Solved Answer Hint: ${req.finalAnswer}`
+      : "",
   ]
     .filter(Boolean)
     .join("\n");
@@ -2693,27 +2800,41 @@ export async function generateLessonWrapupWithGemini(
 
       const w = validated.data;
       const sanitizedWrapup: LessonWrapup = {
-        finalAnswer: isProblem ? sanitizeFinalAnswer(w.finalAnswer) : null,
+        finalAnswer:
+          isProblem && !isUnbounded
+            ? sanitizeFinalAnswer(w.finalAnswer)
+            : null,
         verificationNote: isProblem
-          ? cleanOptionalProse(w.verificationNote)
+          ? isUnbounded
+            ? (guard.singularityReason ?? cleanOptionalProse(w.verificationNote))
+            : cleanOptionalProse(w.verificationNote)
           : null,
-        workedExample: w.workedExample
-          ? {
-              title: cleanProseText(w.workedExample.title),
-              problem: cleanProseText(w.workedExample.problem),
-              steps: w.workedExample.steps.map((s) =>
-                cleanProseText(s).replace(/^step\s*\d+\s*[:.\-\u2013]\s*/i, "")
-              ),
-              finalAnswer:
-                sanitizeFinalAnswer(w.workedExample.finalAnswer) ??
-                cleanProseText(w.workedExample.finalAnswer),
-            }
-          : null,
+        workedExample:
+          isProblem || isUnbounded
+            ? null
+            : w.workedExample
+              ? {
+                  title: cleanProseText(w.workedExample.title),
+                  problem: cleanProseText(w.workedExample.problem),
+                  steps: w.workedExample.steps.map((s) =>
+                    cleanProseText(s).replace(
+                      /^step\s*\d+\s*[:.\-\u2013]\s*/i,
+                      ""
+                    )
+                  ),
+                  finalAnswer:
+                    sanitizeFinalAnswer(w.workedExample.finalAnswer) ??
+                    cleanProseText(w.workedExample.finalAnswer),
+                }
+              : null,
         examNotes: {
           ...w.examNotes,
           coreDefinition: cleanProseText(w.examNotes.coreDefinition),
           flowSummary: (w.examNotes.flowSummary ?? []).map(cleanProseText),
-          examAnswer: cleanOptionalProse(w.examNotes.examAnswer),
+          examAnswer:
+            isUnbounded && guard.singularityReason
+              ? guard.singularityReason
+              : cleanOptionalProse(w.examNotes.examAnswer),
           keyFormulas: (w.examNotes.keyFormulas ?? []).map(
             (f) => cleanHighlightFormula(f) ?? cleanProseText(f)
           ),
@@ -2744,11 +2865,12 @@ export async function generateLessonWrapupWithGemini(
       };
 
       let finalWrapup: LessonWrapup = sanitizedWrapup;
-      if (isProblem && isMath) {
+      if (isProblem && isMath && !isUnbounded) {
         const buildWrapupNarrations = (item: LessonWrapup) => [
           item.verificationNote ?? "",
           ...item.recapRows.map(
-            (r) => r.concept + " " + r.keyPoint + " " + (r.formulaOrExample ?? "")
+            (r) =>
+              r.concept + " " + r.keyPoint + " " + (r.formulaOrExample ?? "")
           ),
         ];
         let report = validateMathSolution({
@@ -2760,7 +2882,13 @@ export async function generateLessonWrapupWithGemini(
           retried: false,
         });
         if (report.status === "failed_validation") {
-          console.warn("[wrapup-math-qa] " + model + " failed: " + report.summary + " — retrying once.");
+          console.warn(
+            "[wrapup-math-qa] " +
+              model +
+              " failed: " +
+              report.summary +
+              " — retrying once."
+          );
           try {
             const retryRaw = await generateJsonTextFast({
               ai,
@@ -2774,13 +2902,19 @@ export async function generateLessonWrapupWithGemini(
               label: model + "-wrapup-retry",
             });
             if (retryRaw) {
-              const retryParsed = LessonWrapupSchema.safeParse(safeParseAiJson(retryRaw));
+              const retryParsed = LessonWrapupSchema.safeParse(
+                safeParseAiJson(retryRaw)
+              );
               if (retryParsed.success) {
                 const rw = retryParsed.data;
                 const retryWrapup: LessonWrapup = {
                   ...finalWrapup,
-                  finalAnswer: isProblem ? sanitizeFinalAnswer(rw.finalAnswer) : null,
-                  verificationNote: isProblem ? cleanOptionalProse(rw.verificationNote) : null,
+                  finalAnswer: isProblem
+                    ? sanitizeFinalAnswer(rw.finalAnswer)
+                    : null,
+                  verificationNote: isProblem
+                    ? cleanOptionalProse(rw.verificationNote)
+                    : null,
                   recapRows: (rw.recapRows ?? []).map((row) => ({
                     concept: cleanProseText(row.concept),
                     keyPoint: cleanProseText(row.keyPoint),
@@ -2799,7 +2933,10 @@ export async function generateLessonWrapupWithGemini(
               }
             }
           } catch (retryErr) {
-            console.warn("[wrapup-math-qa] retry error:", retryErr instanceof Error ? retryErr.message : String(retryErr));
+            console.warn(
+              "[wrapup-math-qa] retry error:",
+              retryErr instanceof Error ? retryErr.message : String(retryErr)
+            );
           }
         }
         finalWrapup = {
@@ -2809,7 +2946,8 @@ export async function generateLessonWrapupWithGemini(
             report.status === "verified"
               ? report.summary
               : report.status === "failed_validation"
-                ? "Automated mathematical check flagged an inconsistency: " + report.summary
+                ? "Automated mathematical check flagged an inconsistency: " +
+                  report.summary
                 : finalWrapup.verificationNote || report.summary,
         };
       }
@@ -2850,7 +2988,7 @@ export async function generateLessonWrapupWithGemini(
 }
 
 // ============================================================================
-// LEGACY FULL-LESSON GENERATOR (kept intact for backward compatibility)
+// FULL SINGLE-PASS LESSON GENERATOR (with ProblemGuard + Math Validation)
 // ============================================================================
 
 export async function generateLessonWithGemini(
@@ -2859,15 +2997,28 @@ export async function generateLessonWithGemini(
   const ai = createAiClient();
   const explicitDiagram = detectExplicitDiagramRequest(req.topic);
   const isProblem = detectProblemInput(req.topic);
+  const isMath = isMathsRequest(req);
   const isFormulaSheet = !isProblem && detectFormulaSheetRequest(req.topic);
   const pacing = classifyLessonPacing(req, isProblem, isFormulaSheet);
   const models = getTextModelChain();
+
+  const guard = analyzeProblem({
+    prompt: req.topic,
+    classLevel: req.classLevel,
+    subject: req.subject,
+    language: req.language,
+  });
+  const guardBlock = buildProblemGuardPromptBlock(guard);
+  const isUnbounded =
+    guard.initialVerificationStatus === "unbounded_or_ill_posed";
+
   const systemInstruction = buildLessonSystemInstruction(
     req,
     isProblem,
     explicitDiagram,
     isFormulaSheet,
-    pacing
+    pacing,
+    guardBlock
   );
 
   const hinglishReminder =
@@ -2885,7 +3036,7 @@ export async function generateLessonWithGemini(
 
     try {
       const promptText = isProblem
-        ? `Solve clearly & accurately in ${req.language}. ${hinglishReminder}${pacing.promptHint} Keep 'explanation' to 1-2 short plain sentences (put ALL \\begin{aligned} math and full intermediate simplification ONLY inside 'mathLatex'). Include priorityTag on every step and verificationNote:\n\n${req.topic}`
+        ? `Solve clearly & accurately in ${req.language}. ${hinglishReminder}${pacing.promptHint} Keep 'explanation' to 1-2 short plain sentences (put ALL \\begin{aligned} math and full intermediate simplification ONLY inside 'mathLatex'). Maintain strict formula continuity across every step. Include priorityTag on every step and verificationNote:\n\n${req.topic}`
         : isFormulaSheet
           ? `Create a COMPLETE, ACCURATE Class ${req.classLevel} (${req.subject}) NCERT reference/formula sheet for "${req.topic}" strictly in ${req.language}. ${hinglishReminder}${pacing.promptHint} Cover EVERY standard formula, identity, property, or reaction in 4-5 well-organized category steps with ZERO repetition and verified signs/domains. Put grouped formulas in 'mathLatex' and wrap all inline math in $...$.`
           : `Teach "${req.topic}" for Class ${req.classLevel} (${req.subject}) strictly in ${req.language} in ${pacing.stepRange} well-paced steps (${pacing.durationLabel}) with **bold NCERT keywords** and accurate examNotes. ${hinglishReminder}${pacing.promptHint} ${
@@ -2947,6 +3098,111 @@ export async function generateLessonWithGemini(
         continue;
       }
 
+      let finalLesson = sanitizeLesson(
+        validated.data,
+        req,
+        isProblem,
+        explicitDiagram,
+        isFormulaSheet,
+        pacing,
+        guard
+      );
+
+      if (isProblem && isMath && !isUnbounded) {
+        const collectFullPayload = (lp: LessonPlan) => ({
+          stepLatex: lp.steps
+            .flatMap((s) => [
+              s.mathLatex ?? "",
+              ...(s.beats?.map((b) => b.mathLatex ?? "") ?? []),
+            ])
+            .map((m) => m.trim())
+            .filter(Boolean),
+          stepHeadings: lp.steps.map((s) => s.boardHeading),
+          stepNarrations: lp.steps
+            .flatMap((s) => [
+              s.explanation,
+              s.speech,
+              s.voiceScript ?? "",
+              ...(s.beats?.flatMap((b) => [
+                b.text,
+                b.speech,
+                b.voiceScript ?? "",
+              ]) ?? []),
+            ])
+            .map((t) => t.trim())
+            .filter(Boolean),
+        });
+
+        const initial = collectFullPayload(finalLesson);
+        let report = validateMathSolution({
+          problemText: req.topic,
+          claimedFinalAnswer: finalLesson.finalAnswer,
+          stepMathLatex: initial.stepLatex,
+          stepText: initial.stepHeadings,
+          stepNarrations: initial.stepNarrations,
+          retried: false,
+        });
+
+        if (report.status === "failed_validation") {
+          console.warn(
+            `[teach-math-qa] ${model} failed: ${report.summary} — retrying once.`
+          );
+          try {
+            const retryRaw = await generateJsonTextFast({
+              ai,
+              model,
+              contents: promptText + "\n\n" + buildCorrectionFeedback(report),
+              systemInstruction,
+              temperature: 0.08,
+              maxOutputTokens: pacing.maxOutputTokens,
+              thinkingBudget: Math.max(256, pacing.thinkingBudget),
+              timeoutMs,
+              label: `${model}-math-retry`,
+            });
+            if (retryRaw) {
+              const retryValidated = LessonPlanSchema.safeParse(
+                safeParseAiJson(retryRaw)
+              );
+              if (retryValidated.success) {
+                const retriedLesson = sanitizeLesson(
+                  retryValidated.data,
+                  req,
+                  isProblem,
+                  explicitDiagram,
+                  isFormulaSheet,
+                  pacing,
+                  guard
+                );
+                const retriedPayload = collectFullPayload(retriedLesson);
+                report = validateMathSolution({
+                  problemText: req.topic,
+                  claimedFinalAnswer: retriedLesson.finalAnswer,
+                  stepMathLatex: retriedPayload.stepLatex,
+                  stepText: retriedPayload.stepHeadings,
+                  stepNarrations: retriedPayload.stepNarrations,
+                  retried: true,
+                });
+                finalLesson = retriedLesson;
+              }
+            }
+          } catch (retryErr) {
+            console.warn(
+              "[teach-math-qa] retry error:",
+              retryErr instanceof Error ? retryErr.message : String(retryErr)
+            );
+          }
+        }
+
+        finalLesson = {
+          ...finalLesson,
+          mathVerification: report,
+          verificationNote:
+            report.status === "verified"
+              ? report.summary
+              : finalLesson.verificationNote || report.summary,
+        };
+      }
+
       const modeLabel = isProblem
         ? "problem"
         : isFormulaSheet
@@ -2956,14 +3212,7 @@ export async function generateLessonWithGemini(
         `[teach] ${model} (${modeLabel}/${pacing.tier}) OK in ${Date.now() - started}ms`
       );
       return {
-        lesson: sanitizeLesson(
-          validated.data,
-          req,
-          isProblem,
-          explicitDiagram,
-          isFormulaSheet,
-          pacing
-        ),
+        lesson: finalLesson,
         model,
       };
     } catch (err) {

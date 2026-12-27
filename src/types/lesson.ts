@@ -410,6 +410,7 @@ export const TeachStepRequestSchema = z.object({
   stepTitle: z.string().trim().min(1).max(200),
   stepGoal: z.string().trim().min(1).max(400),
   previousStepTitles: z.array(z.string().trim()).default([]),
+  previousStepEquations: z.array(z.string().trim()).default([]),
   diagramLabels: z.array(z.string().trim()).default([]),
   diagramFocusHint: z.string().trim().nullish(),
 });

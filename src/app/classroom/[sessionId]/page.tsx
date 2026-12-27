@@ -426,15 +426,20 @@ function shouldUseValidatedFullMathSolve(
   topic: string,
   subject: string
 ): boolean {
-  const isMathSubject = /\b(math|maths|mathematics|calculus|algebra)\b/i.test(
-    subject
-  );
-  const hasMathProblemCue =
-    /\\int|∫|\\frac|\\sum|\\lim|=/.test(topic) &&
-    /\b(solve|evaluate|find\s+all|find\s+the\s+value|satisfying|roots|integrate|differentiate|calculate|exact\s+value)\b/i.test(
+  const isMathSubject =
+    /\b(math|maths|mathematics|calculus|algebra|geometry|trigonometry)\b/i.test(
+      subject
+    );
+  const hasMathExpression =
+    /\\int|∫|\\frac|\\sum|\\lim|=|x\^2|x\^3|y\^2|²|³/.test(topic);
+  const hasSolveCue =
+    /\b(solve|evaluate|find\s+(?:all|the|karo)|nikal(?:o|ein|na)|gyat\s+karo|hal\s+karo|satisfying|roots|integrate|differentiate|calculate|exact\s+value|maximi[sz]e|minimi[sz]e|maximum|minimum|tangent|normal|area\s+of\s+triangle|inscribed|kitna\s+hoga|kab\s+hoga)\b/i.test(
       topic
     );
-  return hasMathProblemCue || (isMathSubject && /\\int|∫/.test(topic));
+  return (
+    (hasMathExpression && hasSolveCue) ||
+    (isMathSubject && /\\int|∫/.test(topic))
+  );
 }
 
 function resolveLessonContractMeta(
@@ -1283,6 +1288,15 @@ export default function ClassroomPage() {
               previousStepTitles: roadmap.steps
                 .slice(0, stepNumber - 1)
                 .map((s) => s.title),
+              previousStepEquations: existingRec.plan.steps
+                .filter((s) => s.stepNumber < stepNumber)
+                .flatMap((s) => [
+                  s.mathLatex ?? "",
+                  ...(s.beats?.map((b) => b.mathLatex ?? "") ?? []),
+                ])
+                .map((m) => m.trim())
+                .filter(Boolean)
+                .slice(0, 12),
               diagramLabels: roadmap.diagramLabels.map((l) => l.name),
               diagramFocusHint: outline.diagramFocus ?? null,
             }),
