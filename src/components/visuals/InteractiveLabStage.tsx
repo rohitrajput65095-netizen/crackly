@@ -3,7 +3,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { RotateCcw } from "lucide-react";
 import { MathText } from "@/components/math/MathText";
+import type { VerificationStatus, VisualGate } from "@/lib/lessonContract";
+import { analyzeProblem } from "@/lib/problemGuard";
 import { cn } from "@/lib/utils";
+import { validateRequestedVisual } from "@/lib/visualGate";
 import type { LessonPlan } from "@/types/lesson";
 
 export interface InteractiveLabStageProps {
@@ -12,6 +15,8 @@ export interface InteractiveLabStageProps {
   stepHeading: string;
   topicQuery: string;
   diagramFocus?: string | null;
+  verificationStatus?: VerificationStatus;
+  visualGate?: VisualGate | null;
   className?: string;
 }
 
@@ -39,65 +44,143 @@ function fromPct(pct: number, min: number, max: number): number {
   return min + (clamp(pct, 0, 100) / 100) * (max - min);
 }
 
+function getSafeClassLevel(plan: LessonPlan): number {
+  const raw = (plan as { classLevel?: unknown }).classLevel;
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    return clamp(Math.round(raw), 1, 12);
+  }
+  return 11;
+}
+
 function detectLabKind(
   plan: LessonPlan,
   topicQuery: string,
-  heading: string
+  verificationStatus?: VerificationStatus,
+  visualGate?: VisualGate | null
 ): LabKind {
-  const haystack =
-    `${plan.title} ${plan.subject} ${topicQuery} ${heading}`.toLowerCase();
+  // 1. Respect explicit upstream visual gate block
+  if (visualGate && !visualGate.allowed) {
+    return "none";
+  }
 
-  if (
-    /\b(photoelectric|photon|work function|threshold|stopping voltage|stopping potential|de broglie|dual nature|matter wave)\b/.test(
-      haystack
-    )
-  ) {
-    return "photoelectric";
+  const primaryPrompt = (topicQuery?.trim() || plan.title || "").trim();
+  if (!primaryPrompt) return "none";
+
+  const subject = (plan.subject ?? "General").trim();
+  const subjectLow = subject.toLowerCase();
+
+  // 2. Run Phase 2A Problem Guard (classification + tangent singularity check)
+  const guard = analyzeProblem({
+    prompt: primaryPrompt,
+    classLevel: getSafeClassLevel(plan),
+    subject,
+    language: "hinglish",
+  });
+
+  const effectiveStatus = verificationStatus ?? guard.initialVerificationStatus;
+
+  // 3. Never render interactive optimization/area labs on unbounded or ill-posed problems
+  if (effectiveStatus === "unbounded_or_ill_posed") {
+    return "none";
   }
-  if (
-    /\b(sphere|charged|coulomb|hanging|pendulum|electrostatic|electric charge)\b/.test(
-      haystack
-    )
-  ) {
-    return "charged_spheres";
+
+  // Match only against canonical topic/title (never let stray words in stepHeading hijack lab kind)
+  const topicText = `${primaryPrompt} ${plan.title ?? ""}`.toLowerCase();
+
+  const isBiology = /\b(bio|biology|zoology|botany)\b/.test(subjectLow);
+  const isChemistry = /\b(chem|chemistry)\b/.test(subjectLow);
+  const isMath = /\b(math|mathematics|calculus|algebra|geometry)\b/.test(
+    subjectLow
+  );
+  const isHumanities =
+    /\b(history|civics|geography|english|hindi|social|sst|political|economics|commerce|business)\b/.test(
+      subjectLow
+    );
+
+  if (isHumanities) {
+    return "none";
   }
+
+  // 4. Math labs strictly gated through Phase 2C visualGate allowlist
   if (
-    /\b(projectile|trajectory|range|max height|launch|parabolic motion)\b/.test(
-      haystack
-    )
-  ) {
-    return "projectile";
-  }
-  if (
-    /\b(ohm|circuit|current|voltage|resistance|resistor|kirchhoff|battery)\b/.test(
-      haystack
-    )
-  ) {
-    return "circuit";
-  }
-  if (
-    /\bellipse\b/.test(haystack) &&
-    /\b(rectangle|inscribed|maximum|largest|optimi|area)\b/.test(haystack)
+    validateRequestedVisual(
+      guard.problemSpec,
+      "ellipse_optimization",
+      effectiveStatus
+    ).allowed
   ) {
     return "ellipse_opt";
   }
+
   if (
-    /\b(definite\s+integral|integral|integrate|integration|area\s+under|riemann)\b/.test(
-      haystack
-    )
+    validateRequestedVisual(
+      guard.problemSpec,
+      "integral_area_slider",
+      effectiveStatus
+    ).allowed
   ) {
     return "calculus";
   }
+
+  // 5. Physics labs (blocked on Biology/Chemistry/Pure Math unless topic explicitly matches)
+  if (!isBiology && !isMath) {
+    if (
+      /\b(photoelectric|photon|work\s*function|threshold\s+frequency|stopping\s+voltage|stopping\s+potential|de\s+broglie|dual\s+nature|matter\s+wave)\b/.test(
+        topicText
+      )
+    ) {
+      return "photoelectric";
+    }
+
+    if (
+      /\b(charged\s+spheres?|coulomb'?s?\s+law|hanging\s+spheres?|electrostatic\s+force|electric\s+charge|charged\s+pendulum)\b/.test(
+        topicText
+      )
+    ) {
+      return "charged_spheres";
+    }
+
+    if (
+      /\b(projectile|trajectory|max(?:imum)?\s+height|parabolic\s+motion|launch\s+angle)\b/.test(
+        topicText
+      )
+    ) {
+      return "projectile";
+    }
+
+    // Avoid false-positive match on "counter-current", "ocean current", or "ac generator"
+    const hasNonElectricCurrent =
+      /\b(counter[\s-]?current|ocean\s+current|convection\s+current|water\s+current|air\s+current|ac\s+generator|dc\s+motor)\b/.test(
+        topicText
+      );
+    if (
+      !isChemistry &&
+      !hasNonElectricCurrent &&
+      /\b(ohm'?s?\s+law|electric\s+circuit|resistor|resistance|kirchhoff|series\s+circuit|parallel\s+circuit|potential\s+difference)\b/.test(
+        topicText
+      )
+    ) {
+      return "circuit";
+    }
+  }
+
+  // 6. Chemistry lab
   if (
-    /\b(kinetics|rate constant|first.?order|concentration|half.?life|arrhenius|decay)\b/.test(
-      haystack
+    !isBiology &&
+    !isMath &&
+    /\b(chemical\s+kinetics|rate\s+constant|first[\s-]?order\s+reaction|half[\s-]?life|arrhenius|radioactive\s+decay)\b/.test(
+      topicText
     )
   ) {
     return "kinetics";
   }
+
+  // 7. Biology cardiac lab (do not hijack nephron/loop of Henle or unrelated bio topics)
   if (
-    /\b(heart|cardiac|circulation|pulse|blood|stroke volume|ecg)\b/.test(
-      haystack
+    !isMath &&
+    !isChemistry &&
+    /\b(heart\s+rate|cardiac\s+output|cardiac\s+cycle|double\s+circulation|stroke\s+volume|electrocardiogram|\becg\b)\b/.test(
+      topicText
     )
   ) {
     return "circulation";
@@ -325,11 +408,13 @@ export function InteractiveLabStage({
   stepHeading,
   topicQuery,
   diagramFocus,
+  verificationStatus,
+  visualGate,
   className,
 }: InteractiveLabStageProps) {
   const labKind = useMemo(
-    () => detectLabKind(plan, topicQuery, stepHeading),
-    [plan, topicQuery, stepHeading]
+    () => detectLabKind(plan, topicQuery, verificationStatus, visualGate),
+    [plan, topicQuery, verificationStatus, visualGate]
   );
 
   const seed = useMemo(
@@ -1047,7 +1132,7 @@ export function InteractiveLabStage({
         };
       }
 
-      default: {
+      case "circuit": {
         const v = fromPct(paramA, 1, 30);
         const r = fromPct(paramB, 1, 30);
         const iVal = v / r;
@@ -1176,18 +1261,58 @@ export function InteractiveLabStage({
           displayA: deg.toFixed(0) + "°",
           labelB: "",
           displayB: "",
-          readout: "$A = " + area.toFixed(2) + "$ (max $" + maxArea.toFixed(0) + "$)",
+          readout:
+            "$A = " +
+            area.toFixed(2) +
+            "$ (max $" +
+            maxArea.toFixed(0) +
+            "$)",
           svg: (
             <svg
               viewBox="0 0 640 176"
               className="mx-auto h-auto max-h-[168px] w-full select-none"
             >
-              <line x1="120" y1={cy} x2="520" y2={cy} stroke="rgba(255,255,255,0.16)" strokeWidth="1" />
-              <line x1={cx} y1="10" x2={cx} y2="166" stroke="rgba(255,255,255,0.16)" strokeWidth="1" />
-              <ellipse cx={cx} cy={cy} rx={rx} ry={ry} fill="rgba(129, 140, 248, 0.08)" stroke="#818CF8" strokeWidth="2" />
-              <rect x={cx - halfW} y={cy - halfH} width={halfW * 2} height={halfH * 2} fill="rgba(110, 231, 183, 0.16)" stroke="#6EE7B7" strokeWidth="1.8" />
+              <line
+                x1="120"
+                y1={cy}
+                x2="520"
+                y2={cy}
+                stroke="rgba(255,255,255,0.16)"
+                strokeWidth="1"
+              />
+              <line
+                x1={cx}
+                y1="10"
+                x2={cx}
+                y2="166"
+                stroke="rgba(255,255,255,0.16)"
+                strokeWidth="1"
+              />
+              <ellipse
+                cx={cx}
+                cy={cy}
+                rx={rx}
+                ry={ry}
+                fill="rgba(129, 140, 248, 0.08)"
+                stroke="#818CF8"
+                strokeWidth="2"
+              />
+              <rect
+                x={cx - halfW}
+                y={cy - halfH}
+                width={halfW * 2}
+                height={halfH * 2}
+                fill="rgba(110, 231, 183, 0.16)"
+                stroke="#6EE7B7"
+                strokeWidth="1.8"
+              />
               <circle cx={cx + halfW} cy={cy - halfH} r="4" fill="#6EE7B7" />
-              <text x={cx + halfW + 8} y={cy - halfH - 6} fill="#D4D4D8" fontSize="11">
+              <text
+                x={cx + halfW + 8}
+                y={cy - halfH - 6}
+                fill="#D4D4D8"
+                fontSize="11"
+              >
                 ({a.toFixed(0)} cos θ, {b.toFixed(0)} sin θ)
               </text>
             </svg>
@@ -1196,6 +1321,7 @@ export function InteractiveLabStage({
       }
 
       case "none":
+      default:
         return null;
     }
   }, [labKind, paramA, paramB, topicQuery]);
