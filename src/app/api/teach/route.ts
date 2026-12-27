@@ -6,6 +6,15 @@ import {
   generateLessonWithGemini,
   generateLessonWrapupWithGemini,
 } from "@/lib/gemini";
+import type { ContractLanguageMode } from "@/lib/lessonContract";
+import {
+  analyzeProblem,
+  type ProblemGuardResult,
+} from "@/lib/problemGuard";
+import {
+  resolveVisualGate,
+  type VisualGateDecision,
+} from "@/lib/visualGate";
 import {
   TeachRequestSchema,
   TeachStepRequestSchema,
@@ -28,6 +37,20 @@ type AnyTeachResponse =
 
 type TeachStageName = "roadmap" | "step" | "wrapup" | "full";
 
+export interface TeachContractMeta {
+  problemSpec: ProblemGuardResult["problemSpec"];
+  verificationStatus: ProblemGuardResult["initialVerificationStatus"];
+  singularityRoots: number[];
+  singularityReason: string | null;
+  validatorWarning: ProblemGuardResult["validatorWarning"];
+  visualGate: VisualGateDecision["gate"];
+  visualBlockedReason: string | null;
+}
+
+type GuardedResponse<T> = T & {
+  contractMeta?: TeachContractMeta;
+};
+
 const STAGE_HARD_TIMEOUT_MS: Record<TeachStageName, number> = {
   roadmap: 28_000,
   step: 36_000,
@@ -35,12 +58,111 @@ const STAGE_HARD_TIMEOUT_MS: Record<TeachStageName, number> = {
   full: 48_000,
 };
 
-function buildHeaders(stage: TeachStageName, startedAt: number): HeadersInit {
+function normalizeLanguage(raw: unknown): ContractLanguageMode {
+  if (typeof raw !== "string") return "hinglish";
+  const lower = raw.trim().toLowerCase();
+  if (lower === "english" || lower === "en") return "english";
+  if (lower === "hindi" || lower === "hi") return "hindi";
+  return "hinglish";
+}
+
+function normalizeClassLevel(raw: unknown): number {
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    return Math.min(12, Math.max(1, Math.round(raw)));
+  }
+  if (typeof raw === "string") {
+    const match = raw.match(/\d+/);
+    if (match) {
+      const parsed = Number(match[0]);
+      if (Number.isFinite(parsed)) {
+        return Math.min(12, Math.max(1, Math.round(parsed)));
+      }
+    }
+  }
+  return 10;
+}
+
+function pickFirstString(
+  obj: Record<string, unknown>,
+  keys: readonly string[]
+): string {
+  for (const key of keys) {
+    const val = obj[key];
+    if (typeof val === "string" && val.trim().length > 0) {
+      return val.trim();
+    }
+  }
+  return "";
+}
+
+function buildContractMeta(data: unknown): TeachContractMeta | null {
+  if (typeof data !== "object" || data === null) return null;
+  const record = data as Record<string, unknown>;
+
+  const prompt = pickFirstString(record, [
+    "topic",
+    "prompt",
+    "question",
+    "problem",
+    "chapterTitle",
+    "title",
+  ]);
+  if (!prompt) return null;
+
+  const subject =
+    pickFirstString(record, ["subject", "subjectName"]) || "General";
+  const classLevel = normalizeClassLevel(
+    record.classLevel ?? record.grade ?? record.studentClass ?? record.classNum
+  );
+  const language = normalizeLanguage(
+    record.language ?? record.languageMode ?? record.lang
+  );
+
+  const guard = analyzeProblem({
+    prompt,
+    classLevel,
+    subject,
+    language,
+  });
+
+  const visual = resolveVisualGate(
+    guard.problemSpec,
+    guard.initialVerificationStatus
+  );
+
   return {
+    problemSpec: guard.problemSpec,
+    verificationStatus: guard.initialVerificationStatus,
+    singularityRoots: guard.singularityRoots,
+    singularityReason: guard.singularityReason,
+    validatorWarning: guard.validatorWarning,
+    visualGate: visual.gate,
+    visualBlockedReason: visual.blockedReason,
+  };
+}
+
+function buildHeaders(
+  stage: TeachStageName,
+  startedAt: number,
+  contractMeta?: TeachContractMeta | null
+): HeadersInit {
+  const headers: Record<string, string> = {
     "Cache-Control": "no-store, max-age=0",
     "X-Crackly-Stage": stage,
     "X-Crackly-Duration-Ms": String(Date.now() - startedAt),
   };
+
+  if (contractMeta) {
+    headers["X-Crackly-Problem-Type"] = contractMeta.problemSpec.problemType;
+    headers["X-Crackly-Verification-Status"] = contractMeta.verificationStatus;
+    headers["X-Crackly-Visual-Allowed"] = contractMeta.visualGate.allowed
+      ? "1"
+      : "0";
+    headers["X-Crackly-Visual-Type"] =
+      contractMeta.visualGate.visualType ?? "none";
+  }
+
+  return headers;
 }
 
 function withRouteTimeout<T>(
@@ -102,9 +224,10 @@ function withRouteTimeout<T>(
 function formatErrorResponse(
   err: unknown,
   stage: TeachStageName,
-  startedAt: number
+  startedAt: number,
+  contractMeta?: TeachContractMeta | null
 ): NextResponse<AnyTeachResponse> {
-  const headers = buildHeaders(stage, startedAt);
+  const headers = buildHeaders(stage, startedAt, contractMeta);
 
   if (err instanceof GeminiServiceError) {
     return NextResponse.json(
@@ -177,6 +300,8 @@ export async function POST(req: Request) {
       return formatValidationError(parsed.error.issues, "step", startedAt);
     }
 
+    const contractMeta = buildContractMeta(parsed.data);
+
     try {
       const { step, model } = await withRouteTimeout(
         generateLessonStepWithGemini(parsed.data),
@@ -184,18 +309,19 @@ export async function POST(req: Request) {
         "step",
         req.signal
       );
-      const payload: TeachStepApiResponse = {
+      const payload: GuardedResponse<TeachStepApiResponse> = {
         ok: true,
         source: "gemini",
         stage: "step",
         model,
         step,
+        ...(contractMeta ? { contractMeta } : {}),
       };
       return NextResponse.json(payload, {
-        headers: buildHeaders("step", startedAt),
+        headers: buildHeaders("step", startedAt, contractMeta),
       });
     } catch (err) {
-      return formatErrorResponse(err, "step", startedAt);
+      return formatErrorResponse(err, "step", startedAt, contractMeta);
     }
   }
 
@@ -206,6 +332,8 @@ export async function POST(req: Request) {
       return formatValidationError(parsed.error.issues, "wrapup", startedAt);
     }
 
+    const contractMeta = buildContractMeta(parsed.data);
+
     try {
       const { wrapup, model } = await withRouteTimeout(
         generateLessonWrapupWithGemini(parsed.data),
@@ -213,18 +341,19 @@ export async function POST(req: Request) {
         "wrapup",
         req.signal
       );
-      const payload: TeachWrapupApiResponse = {
+      const payload: GuardedResponse<TeachWrapupApiResponse> = {
         ok: true,
         source: "gemini",
         stage: "wrapup",
         model,
         wrapup,
+        ...(contractMeta ? { contractMeta } : {}),
       };
       return NextResponse.json(payload, {
-        headers: buildHeaders("wrapup", startedAt),
+        headers: buildHeaders("wrapup", startedAt, contractMeta),
       });
     } catch (err) {
-      return formatErrorResponse(err, "wrapup", startedAt);
+      return formatErrorResponse(err, "wrapup", startedAt, contractMeta);
     }
   }
 
@@ -238,6 +367,8 @@ export async function POST(req: Request) {
     );
   }
 
+  const contractMeta = buildContractMeta(parsed.data);
+
   if (parsed.data.stage === "roadmap") {
     try {
       const { roadmap, model } = await withRouteTimeout(
@@ -246,18 +377,19 @@ export async function POST(req: Request) {
         "roadmap",
         req.signal
       );
-      const payload: TeachRoadmapApiResponse = {
+      const payload: GuardedResponse<TeachRoadmapApiResponse> = {
         ok: true,
         source: "gemini",
         stage: "roadmap",
         model,
         roadmap,
+        ...(contractMeta ? { contractMeta } : {}),
       };
       return NextResponse.json(payload, {
-        headers: buildHeaders("roadmap", startedAt),
+        headers: buildHeaders("roadmap", startedAt, contractMeta),
       });
     } catch (err) {
-      return formatErrorResponse(err, "roadmap", startedAt);
+      return formatErrorResponse(err, "roadmap", startedAt, contractMeta);
     }
   }
 
@@ -268,16 +400,17 @@ export async function POST(req: Request) {
       "full",
       req.signal
     );
-    const payload: TeachApiResponse = {
+    const payload: GuardedResponse<TeachApiResponse> = {
       ok: true,
       source: "gemini",
       model,
       lesson,
+      ...(contractMeta ? { contractMeta } : {}),
     };
     return NextResponse.json(payload, {
-      headers: buildHeaders("full", startedAt),
+      headers: buildHeaders("full", startedAt, contractMeta),
     });
   } catch (err) {
-    return formatErrorResponse(err, "full", startedAt);
+    return formatErrorResponse(err, "full", startedAt, contractMeta);
   }
 }
