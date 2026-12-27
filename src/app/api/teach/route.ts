@@ -27,7 +27,7 @@ import {
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export const maxDuration = 30;
+export const maxDuration = 60;
 
 type AnyTeachResponse =
   | TeachApiResponse
@@ -55,7 +55,7 @@ const STAGE_HARD_TIMEOUT_MS: Record<TeachStageName, number> = {
   roadmap: 28_000,
   step: 36_000,
   wrapup: 34_000,
-  full: 48_000,
+  full: 65_000,
 };
 
 function normalizeLanguage(raw: unknown): ContractLanguageMode {

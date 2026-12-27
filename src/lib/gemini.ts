@@ -88,6 +88,14 @@ const NOT_FOUND_COOLDOWN_MS = 10 * 60_000;
 const DOUBT_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const DOUBT_CACHE_MAX = 300;
 
+const UNIVERSAL_MATH_VISUAL_INSTRUCTION = [
+  "UNIVERSAL MATH VISUAL & DIAGRAM INSTRUCTION:",
+  "- Independent Diagram Requirement Analysis: Decide independently for every math topic (Algebra, Trigonometry, Calculus, Application of Derivatives, Integration, Differential Equations, Coordinate Geometry, Probability, Statistics, Matrices and Determinants, Vectors, Three-Dimensional Geometry, Linear Programming) whether a visual (function_plot, linear_program, or clean textbook diagram) genuinely aids understanding. Never emit decorative visuals.",
+  "- Mathematical Accuracy First: Axes, intercepts, curve direction, key points, variables, angles, and boundaries must match the exact equations with zero silent assumptions. Never present an approximate sketch as an exact scale plot. If mathematical accuracy cannot be guaranteed or the problem is unbounded_or_ill_posed, omit the visual (visualSpec: null, needsDiagram: false).",
+  "- Structured Visual Explanation (in the lesson's language, e.g., Hinglish): Whenever visualSpec or needsDiagram is used, populate visualSpec.caption (and/or diagramLabels + the relevant step's diagramFocus) concisely covering: (a) what the visual represents, (b) key components and mathematical meaning of labels, (c) how it helps solve the problem, and (d) the key takeaway for the student.",
+  "- Complete Consistency: Keep visual labels, equations, and written step-by-step derivations strictly consistent.",
+].join("\n");
+
 function markModelUnhealthy(model: string, durationMs = DEFAULT_COOLDOWN_MS) {
   modelCooldownUntil.set(model, Date.now() + durationMs);
 }
@@ -249,7 +257,7 @@ function buildProblemGuardPromptBlock(guard: ProblemGuardResult): string {
     "- Derive the exact tangent equation, exact intercepts A and B, and exact Area(a) function step-by-step without altering any coefficient, sign, or denominator.",
     "- Check A'(a) = 0 and A''(a) honestly: if A''(a) > 0 at a stationary point, state clearly that it gives the LOCAL MINIMUM area (NOT maximum).",
     "- Explicitly prove WHY no finite maximum exists on the given domain (horizontal tangent f'(a) -> 0 causing division by zero and/or Area(a) -> +infinity as |a| -> infinity).",
-    "- Set finalAnswer to null and workedExample to null.",
+    "- Set finalAnswer to null, workedExample to null, visualSpec to null, and needsDiagram to false.",
   ].join("\n");
 }
 
@@ -276,6 +284,7 @@ async function generateJsonTextFast(params: {
   thinkingBudget: number;
   timeoutMs: number;
   label: string;
+  onFinishReason?: (finishReason: unknown) => void;
 }): Promise<string> {
   const {
     ai,
@@ -287,6 +296,7 @@ async function generateJsonTextFast(params: {
     thinkingBudget,
     timeoutMs,
     label,
+    onFinishReason,
   } = params;
 
   const useThinkingConfig = !noThinkingModels.has(model);
@@ -310,6 +320,7 @@ async function generateJsonTextFast(params: {
 
   try {
     const response = await runCall(useThinkingConfig);
+    onFinishReason?.(response.candidates?.[0]?.finishReason);
     return typeof response.text === "string" ? response.text : "";
   } catch (err) {
     const rawMsg = err instanceof Error ? err.message : String(err);
@@ -319,6 +330,7 @@ async function generateJsonTextFast(params: {
     ) {
       noThinkingModels.add(model);
       const retry = await runCall(false);
+      onFinishReason?.(retry.candidates?.[0]?.finishReason);
       return typeof retry.text === "string" ? retry.text : "";
     }
     throw err;
@@ -327,6 +339,12 @@ async function generateJsonTextFast(params: {
 
 function detectExplicitDiagramRequest(topic: string): boolean {
   return /\b(diagram|draw|well[-\s]?label(?:led|ed)?|label\s+karo|chitra|figure|sketch|reproductive\s+system|nephron|human\s+heart|heart|circulation|neuron|synapse|embryo\s+sac|double\s+fertili[sz]ation|chloroplast|mitochondria|digestive\s+system|respiratory\s+system|excretory\s+system|human\s+eye|human\s+brain|photosynthesis|reflex\s+arc|ovulation|implantation)\b/i.test(
+    topic
+  );
+}
+
+function detectMathVisualRequest(topic: string): boolean {
+  return /\b(triangle|polygon|quadrilateral|rectangle|square|circle|chord|tangent|normal|parabola|ellipse|hyperbola|conic|coordinate\s+geometry|axes|intercept|vector|vectors|3d|three[-\s]?dimensional|plane|line|skew|angle|projection|graph|plot|curve|region|shaded|inscribed|circumscribed|prism|cone|cylinder|sphere|tetrahedron)\b/i.test(
     topic
   );
 }
@@ -448,12 +466,12 @@ function getPacingConfigForTier(
       durationLabel: "6-8 min (hard cap 8 min)",
       beatsPerStep: "3-4",
       beatWords: "32-48 words",
-      speechWords: "120-155 words",
+      speechWords: "95-120 words",
       sentenceRange: "5-7 natural spoken sentences",
-      maxOutputTokens: isFormulaSheet ? 5600 : 4800,
-      thinkingBudget: isFormulaSheet ? 256 : 128,
-      timeoutFirstMs: 26_000,
-      timeoutFallbackMs: 20_000,
+      maxOutputTokens: isFormulaSheet ? 6800 : 6500,
+      thinkingBudget: isFormulaSheet ? 256 : 0,
+      timeoutFirstMs: 28_000,
+      timeoutFallbackMs: 24_000,
       promptHint:
         "PACING=DEEP (6-8 min, hard cap 8 min): Use 4-5 clear steps. Make each step thorough, warm, and step-by-step with a real-life hook or exam-trap check — never exceed 8 min total.",
     };
@@ -489,12 +507,12 @@ function getPacingConfigForTier(
     durationLabel: "3.5-5 min (cap 5 min)",
     beatsPerStep: "3",
     beatWords: "28-42 words",
-    speechWords: "95-125 words",
+    speechWords: isProblem ? "70-95 words" : "90-115 words",
     sentenceRange: "4-6 natural spoken sentences",
-    maxOutputTokens: isProblem ? 3800 : 3400,
-    thinkingBudget: isProblem ? 128 : 0,
-    timeoutFirstMs: 22_000,
-    timeoutFallbackMs: 16_000,
+    maxOutputTokens: isProblem ? 6000 : 4200,
+    thinkingBudget: 0,
+    timeoutFirstMs: 25_000,
+    timeoutFallbackMs: 22_000,
     promptHint:
       "PACING=STANDARD (3.5-5 min, cap 5 min): Use 3-4 well-paced steps explaining intuition, key logic, and exam takeaway smoothly.",
   };
@@ -507,13 +525,19 @@ function classifyLessonPacing(
 ): LessonPacingConfig {
   const topic = req.topic.trim();
 
-  const isDeepTopic =
-    isFormulaSheet ||
-    topic.length > 140 ||
-    (req.examMode === "competitive" && isProblem) ||
-    /\b(derive|derivation|prove|proof|numerical|block[\s-]+on[\s-]+block|integration by parts|partial fraction|linear programming|lpp|nernst|kirchhoff|krebs|calvin|lens maker|wheatstone|gauss|ampere|biot|faraday|ac generator|transformer|meiosis|transcription|translation|replication|masterclass)\b/i.test(
+  const explicitProblemDeepKeyword =
+    /\b(?:multi[-\s]?part|multiple\s+parts?|several\s+parts?|derive|derivation|prove|proof|show\s+that|demonstrate|deduce|deduction)\b|\bpart\s*(?:\([a-z0-9]+\)|[a-z0-9]+)\b/i.test(
       topic
     );
+
+  const isDeepTopic =
+    isProblem
+      ? topic.length > 900 || explicitProblemDeepKeyword
+      : isFormulaSheet ||
+        topic.length > 140 ||
+        /\b(derive|derivation|prove|proof|numerical|block[\s-]+on[\s-]+block|integration by parts|partial fraction|linear programming|lpp|nernst|kirchhoff|krebs|calvin|lens maker|wheatstone|gauss|ampere|biot|faraday|ac generator|transformer|meiosis|transcription|translation|replication|masterclass)\b/i.test(
+          topic
+        );
 
   const isQuickTopic =
     !isProblem &&
@@ -579,7 +603,10 @@ function buildLessonSystemInstruction(
   const subjectAccuracyRule = `SUBJECT ACCURACY: If the topic clearly belongs to another NCERT subject than "${req.subject}" (e.g., Matrices/Integrals/Probability -> Mathematics; Genetics/Biotech -> Biology; Electrochemistry/Aldehydes -> Chemistry; Electric Charges/Optics -> Physics), set "subject" to the TRUE NCERT subject and set syllabusCheck.status = "different_subject" with a crisp 1-line note.`;
 
   const universalMathsBlock = isMathsRequest(req)
-    ? `MATHS RULES: Use ${pacing.stepRange} crisp steps matching the pacing tier. Verify arithmetic, signs, limits, domains, and units. Only populate 'visualSpec' when function_plot or linear_program fits accurately; else null.`
+    ? [
+        `MATHS RULES: Use ${pacing.stepRange} crisp steps matching the pacing tier. Verify arithmetic, signs, limits, domains, and units. Only populate 'visualSpec' when function_plot or linear_program fits accurately; else null.`,
+        UNIVERSAL_MATH_VISUAL_INSTRUCTION,
+      ].join("\n")
     : "";
 
   const pacingRule = `ADAPTIVE TIME PACING (${pacing.tier.toUpperCase()} — ${pacing.durationLabel}): Use ${pacing.stepRange} steps. Keep board text crisp and scannable, while giving the spoken explanation ('voiceScript' for Hinglish; 'speech' for Hindi/English) ${pacing.speechWords} (${pacing.sentenceRange}) so the teacher explains genuinely like a human tutor instead of rushing. Keep each step's spoken script comfortably under 1500 characters.`;
@@ -604,11 +631,13 @@ function buildLessonSystemInstruction(
   const modeRules = isProblem
     ? [
         "MODE = 'problem' (WHITEBOARD SOLVER):",
-        "- Set mode='problem', needsDiagram=false, workedExample=null.",
+        "- COMPACT JSON: Keep boardLines to max 2-3 items, microBreakdown to max 2-3 items, noteBullets to max 2 items, keyTerms to max 3 items, and quickChecks to 1 MCQ so the full JSON stays compact and never truncates.",
+        "- JSON SAFETY: NEVER put unescaped double quotes (\") inside prose or Hinglish text; use single quotes (') instead.",
+        "- Set mode='problem', workedExample=null.",
         "- Copy exact question into 'problemStatement' (wrap math in $...$). Fill 'givenData' and a crisp 1-2 sentence 'conceptIntuition'.",
         "- Do NOT skip intermediate arithmetic, LCM, or fraction simplification inside 'mathLatex' before the final value.",
         "- STEP-TO-STEP FORMULA CONTINUITY (MANDATORY): Every step MUST substitute the EXACT expression derived in the previous step. NEVER invent a new formula, alter a denominator, or contradict a previous step. Double-check the 2nd derivative sign: > 0 is ALWAYS a local MINIMUM (never maximum); < 0 is a local MAXIMUM.",
-        "- VISUALS: LPP -> visualSpec.type='linear_program' (never function_plot). Area between 2 curves -> function_plot with expression & secondExpression + shadeFrom/shadeTo + keyPoints. Trig pi-bounds -> xPiTicks=true.",
+        "- VISUALS: LPP -> visualSpec.type='linear_program' (never function_plot). Area between 2 curves -> function_plot with expression & secondExpression + shadeFrom/shadeTo + keyPoints. Trig pi-bounds -> xPiTicks=true. For bounded geometry/vector/3D/coordinate problems where no function_plot/linear_program fits, set needsDiagram=true with diagramLabels and structured caption.",
         "- STRICT SEPARATION: Keep 'explanation' to 1-2 short plain sentences (NEVER put \\\\begin{aligned} or multi-line derivations inside 'explanation'!). Put ALL vertical derivations ONLY in 'mathLatex' using \\\\begin{aligned}...\\\\end{aligned} (NO $ or $$).",
         "- Wrap inline math in $...$ in all other text fields. Fill concise 'whyThisStep', 'realLifeExample' (1-line tip), 'verificationNote', 2 'commonMistakes', and 1-2 MCQs in 'quickChecks'.",
         accuracyGuardrail,
@@ -1466,8 +1495,8 @@ function getValidatedVisualSpec(
   if (parsedLpp) {
     return {
       type: "linear_program",
-      title: "Feasible Region & Corner Points",
-      caption: null,
+      title: spec?.title?.trim() || "Feasible Region & Corner Points",
+      caption: cleanOptionalProse(spec?.caption),
       linearProgram: parsedLpp,
     };
   }
@@ -1479,10 +1508,12 @@ function getValidatedVisualSpec(
     spec.linearProgram &&
     spec.linearProgram.constraints.length > 0
   ) {
-    return spec;
+    return { ...spec, caption: cleanOptionalProse(spec.caption) };
   }
 
-  if (spec.type === "galvanic_cell" && spec.galvanicCell) return spec;
+  if (spec.type === "galvanic_cell" && spec.galvanicCell) {
+    return { ...spec, caption: cleanOptionalProse(spec.caption) };
+  }
 
   if (
     spec.type === "function_plot" &&
@@ -1519,6 +1550,7 @@ function getValidatedVisualSpec(
 
     return {
       ...spec,
+      caption: cleanOptionalProse(spec.caption),
       functionPlot: {
         ...spec.functionPlot,
         secondExpression,
@@ -1536,7 +1568,7 @@ function getValidatedVisualSpec(
     spec.electricField &&
     spec.electricField.charges.length > 0
   ) {
-    return spec;
+    return { ...spec, caption: cleanOptionalProse(spec.caption) };
   }
 
   return null;
@@ -2032,22 +2064,34 @@ function sanitizeLesson(
   const resolvedMode: LessonPlan["mode"] = isProblem ? "problem" : "concept";
   const isUnbounded =
     guard?.initialVerificationStatus === "unbounded_or_ill_posed";
+  const isMath = isMathsRequest(req);
   const sanitizedSteps = lesson.steps.map((step, idx) =>
     sanitizeSingleStep(step, idx, req.language)
   );
 
+  const resolvedVisual =
+    isUnbounded || isFormulaSheet
+      ? null
+      : (getValidatedVisualSpec(lesson.visualSpec, req.topic) ??
+        inferVisualFallback(req.topic));
+
+  const wantsBoundedMathDiagram =
+    resolvedMode === "problem" &&
+    !isUnbounded &&
+    isMath &&
+    resolvedVisual === null &&
+    (lesson.needsDiagram || detectMathVisualRequest(req.topic));
+
   const rawNeedsDiagram =
-    resolvedMode === "problem" || isFormulaSheet || isUnbounded
+    isUnbounded || isFormulaSheet
       ? false
-      : explicitDiagram || lesson.needsDiagram;
+      : resolvedMode === "problem"
+        ? wantsBoundedMathDiagram
+        : explicitDiagram || lesson.needsDiagram;
+
   const needsDiagram =
     rawNeedsDiagram &&
     !isAbstractTheoryTopic(req.topic, lesson.diagramTitle || lesson.title);
-
-  const resolvedVisual = isUnbounded
-    ? null
-    : (getValidatedVisualSpec(lesson.visualSpec, req.topic) ??
-      inferVisualFallback(req.topic));
 
   return {
     ...lesson,
@@ -2171,6 +2215,7 @@ export async function generateLessonRoadmapWithGemini(
   const ai = createAiClient();
   const explicitDiagram = detectExplicitDiagramRequest(req.topic);
   const isProblem = detectProblemInput(req.topic);
+  const isMath = isMathsRequest(req);
   const isFormulaSheet = !isProblem && detectFormulaSheetRequest(req.topic);
   const pacing = classifyLessonPacing(req, isProblem, isFormulaSheet);
   const models = getTextModelChain();
@@ -2197,8 +2242,9 @@ export async function generateLessonRoadmapWithGemini(
     `You are ${teacherName}, planning a fast interactive K-12 classroom lesson for Class ${req.classLevel} (${req.subject}).`,
     langRule,
     `PACING TIER: "${pacing.tier}" (${pacing.durationLabel}). Create ${pacing.stepRange} crisp, progressive steps whose estimatedSec total stays within ${pacing.durationLabel}.`,
+    isMath ? UNIVERSAL_MATH_VISUAL_INSTRUCTION : "",
     isProblem
-      ? "MODE='problem': Copy exact question into problemStatement (wrap math in $...$), fill givenData, set needsDiagram=false."
+      ? "MODE='problem': Copy exact question into problemStatement (wrap math in $...$), fill givenData. Set needsDiagram=false unless a bounded geometry/vector/3D/coordinate diagram helps and visualSpec is null."
       : explicitDiagram
         ? "MODE='concept': Set needsDiagram=true with a 2-4 word English diagramSearchQuery and 4-6 diagramLabels."
         : "MODE='concept': Set needsDiagram=true ONLY for concrete physical/anatomical/circuit/optical structures with an NCERT diagram; else false.",
@@ -2292,17 +2338,28 @@ export async function generateLessonRoadmapWithGemini(
       const resolvedMode: LessonRoadmap["mode"] = isProblem
         ? "problem"
         : "concept";
+      const resolvedVisual =
+        isUnbounded || isFormulaSheet
+          ? null
+          : (getValidatedVisualSpec(rm.visualSpec, req.topic) ??
+            inferVisualFallback(req.topic));
+
+      const wantsBoundedMathDiagram =
+        resolvedMode === "problem" &&
+        !isUnbounded &&
+        isMath &&
+        resolvedVisual === null &&
+        (rm.needsDiagram || detectMathVisualRequest(req.topic));
+
       const rawNeedsDiagram =
-        resolvedMode === "problem" || isFormulaSheet || isUnbounded
+        isUnbounded || isFormulaSheet
           ? false
-          : explicitDiagram || rm.needsDiagram;
+          : resolvedMode === "problem"
+            ? wantsBoundedMathDiagram
+            : explicitDiagram || rm.needsDiagram;
       const needsDiagram =
         rawNeedsDiagram &&
         !isAbstractTheoryTopic(req.topic, rm.diagramTitle || rm.title);
-      const resolvedVisual = isUnbounded
-        ? null
-        : (getValidatedVisualSpec(rm.visualSpec, req.topic) ??
-          inferVisualFallback(req.topic));
 
       const sanitizedRoadmap: LessonRoadmap = {
         ...rm,
@@ -2538,7 +2595,6 @@ export async function generateLessonStepWithGemini(
         req.language
       );
 
-      // Step-level canonical math & board-to-narration validation gate (for-loop safe)
       if (isProblem && isMath && !isUnbounded) {
         const collectStepPayload = (s: LessonStep) => {
           const stepLatex = [
@@ -2991,6 +3047,34 @@ export async function generateLessonWrapupWithGemini(
 // FULL SINGLE-PASS LESSON GENERATOR (with ProblemGuard + Math Validation)
 // ============================================================================
 
+function logTeachJsonParseFailure(
+  model: string,
+  rawText: string,
+  started: number,
+  finishReason: unknown,
+  parseErr: unknown
+): void {
+  const message = parseErr instanceof Error ? parseErr.message : String(parseErr);
+  const positionMatch = message.match(/\bposition\s+(\d+)/i);
+  const errorPosition = positionMatch ? Number(positionMatch[1]) : null;
+  let snippetStart =
+    errorPosition === null ? 0 : Math.max(0, errorPosition - 60);
+  let snippetEnd =
+    errorPosition === null
+      ? Math.min(rawText.length, 120)
+      : Math.min(rawText.length, errorPosition + 60);
+
+  if (errorPosition !== null && snippetEnd - snippetStart < 120) {
+    snippetStart = Math.max(0, Math.min(rawText.length - 120, errorPosition - 60));
+    snippetEnd = Math.min(rawText.length, snippetStart + 120);
+  }
+
+  const snippet = rawText.slice(snippetStart, snippetEnd);
+  console.warn(
+    `[teach] ${model} bad JSON (${Date.now() - started}ms; finishReason=${String(finishReason ?? "unavailable")}; position=${errorPosition ?? "unknown"}): ${message.slice(0, 120)}; snippet=${JSON.stringify(snippet)}`
+  );
+}
+
 export async function generateLessonWithGemini(
   req: TeachRequest
 ): Promise<{ lesson: LessonPlan; model: string }> {
@@ -3033,6 +3117,7 @@ export async function generateLessonWithGemini(
     const timeoutMs =
       i === 0 ? pacing.timeoutFirstMs : pacing.timeoutFallbackMs;
     const started = Date.now();
+    let candidateFinishReason: unknown;
 
     try {
       const promptText = isProblem
@@ -3055,6 +3140,9 @@ export async function generateLessonWithGemini(
         thinkingBudget: pacing.thinkingBudget,
         timeoutMs,
         label: model,
+        onFinishReason: (finishReason) => {
+          candidateFinishReason = finishReason;
+        },
       });
 
       if (!rawText) {
@@ -3070,10 +3158,12 @@ export async function generateLessonWithGemini(
       try {
         parsedJson = safeParseAiJson(rawText);
       } catch (parseErr) {
-        const msg =
-          parseErr instanceof Error ? parseErr.message : String(parseErr);
-        console.warn(
-          `[teach] ${model} bad JSON (${Date.now() - started}ms): ${msg.slice(0, 120)}`
+        logTeachJsonParseFailure(
+          model,
+          rawText,
+          started,
+          candidateFinishReason,
+          parseErr
         );
         lastError = new GeminiServiceError(
           "INVALID_AI_OUTPUT",
@@ -3148,6 +3238,8 @@ export async function generateLessonWithGemini(
             `[teach-math-qa] ${model} failed: ${report.summary} — retrying once.`
           );
           try {
+            const retryStarted = Date.now();
+            let retryFinishReason: unknown;
             const retryRaw = await generateJsonTextFast({
               ai,
               model,
@@ -3158,31 +3250,49 @@ export async function generateLessonWithGemini(
               thinkingBudget: Math.max(256, pacing.thinkingBudget),
               timeoutMs,
               label: `${model}-math-retry`,
+              onFinishReason: (finishReason) => {
+                retryFinishReason = finishReason;
+              },
             });
             if (retryRaw) {
-              const retryValidated = LessonPlanSchema.safeParse(
-                safeParseAiJson(retryRaw)
-              );
-              if (retryValidated.success) {
-                const retriedLesson = sanitizeLesson(
-                  retryValidated.data,
-                  req,
-                  isProblem,
-                  explicitDiagram,
-                  isFormulaSheet,
-                  pacing,
-                  guard
+              let retryParsed: unknown;
+              let retryParseSucceeded = false;
+              try {
+                retryParsed = safeParseAiJson(retryRaw);
+                retryParseSucceeded = true;
+              } catch (retryParseErr) {
+                logTeachJsonParseFailure(
+                  `${model}-math-retry`,
+                  retryRaw,
+                  retryStarted,
+                  retryFinishReason,
+                  retryParseErr
                 );
-                const retriedPayload = collectFullPayload(retriedLesson);
-                report = validateMathSolution({
-                  problemText: req.topic,
-                  claimedFinalAnswer: retriedLesson.finalAnswer,
-                  stepMathLatex: retriedPayload.stepLatex,
-                  stepText: retriedPayload.stepHeadings,
-                  stepNarrations: retriedPayload.stepNarrations,
-                  retried: true,
-                });
-                finalLesson = retriedLesson;
+              }
+
+              if (retryParseSucceeded) {
+                const retryValidated = LessonPlanSchema.safeParse(retryParsed);
+                if (retryValidated.success) {
+                  const retriedLesson = sanitizeLesson(
+                    retryValidated.data,
+                    req,
+                    isProblem,
+                    explicitDiagram,
+                    isFormulaSheet,
+                    pacing,
+                    guard
+                  );
+                  const retriedPayload = collectFullPayload(retriedLesson);
+                  report = validateMathSolution({
+                    problemText: req.topic,
+                    claimedFinalAnswer: retriedLesson.finalAnswer,
+                    stepMathLatex: retriedPayload.stepLatex,
+                    stepText: retriedPayload.stepHeadings,
+                    stepNarrations: retriedPayload.stepNarrations,
+                    retried: true,
+                  });
+                  finalLesson = retriedLesson;
+                }
               }
             }
           } catch (retryErr) {
