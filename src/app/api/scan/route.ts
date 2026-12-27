@@ -19,20 +19,41 @@ const ScanOutputSchema = z.object({
   shortNote: z.string().trim().nullable().default(null),
 });
 
+const VERIFIED_VISION_MODELS = [
+  "gemini-3.5-flash-lite",
+  "gemini-3.1-flash-lite",
+  "gemini-3.6-flash",
+] as const;
+
 function getVisionModelChain(): string[] {
   const primary =
     process.env.GEMINI_VISION_MODEL?.trim() ||
     process.env.GEMINI_MODEL?.trim() ||
-    "gemini-2.5-flash";
+    "gemini-3.5-flash-lite";
   const extras = (
     process.env.GEMINI_FALLBACK_MODELS?.trim() ||
-    "gemini-2.5-flash,gemini-2.5-flash-lite,gemini-3.1-flash-lite"
+    "gemini-3.1-flash-lite,gemini-3.6-flash"
   )
     .split(",")
     .map((m) => m.trim())
-    .filter((m) => Boolean(m) && !m.endsWith("-latest"));
+    .filter(
+      (m) =>
+        Boolean(m) &&
+        !m.endsWith("-latest") &&
+        !/^gemini-2\.(0|5)/i.test(m)
+    );
 
-  return Array.from(new Set([primary, ...extras])).slice(0, 4);
+  const validPrimary = /^gemini-2\.(0|5)/i.test(primary)
+    ? "gemini-3.5-flash-lite"
+    : primary;
+
+  return Array.from(
+    new Set([validPrimary, ...extras, ...VERIFIED_VISION_MODELS])
+  ).slice(0, 3);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function withTimeout<T>(
@@ -42,7 +63,9 @@ function withTimeout<T>(
 ): Promise<T> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
-      reject(new Error(`TIMEOUT:${label} took longer than ${Math.round(ms / 1000)}s`));
+      reject(
+        new Error(`TIMEOUT:${label} took longer than ${Math.round(ms / 1000)}s`)
+      );
     }, ms);
 
     promise
@@ -179,7 +202,10 @@ export async function POST(request: Request) {
   }
 
   const { imageBase64, mimeType, userHint, language } = parsedReq.data;
-  const cleanBase64 = imageBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, "");
+  const cleanBase64 = imageBase64.replace(
+    /^data:image\/[a-zA-Z0-9+.-]+;base64,/,
+    ""
+  );
 
   const ai = new GoogleGenAI({
     apiKey,
@@ -200,7 +226,9 @@ export async function POST(request: Request) {
     "- Copy every number, sign (+, -, <=, >=), fraction, integral, chemical formula, unit, and MCQ option with 100% accuracy.",
     "- Wrap mathematical expressions and chemical formulas in clean inline LaTeX ($...$). DOUBLE-ESCAPE every backslash inside JSON strings (e.g. \\\\frac{1}{2}, \\\\int_0^\\\\pi).",
     "- If the student gave a specific hint (like 'Q3 only' or 'second question'), extract ONLY that requested question.",
-    "- If multiple questions are visible and NO hint was given, extract the most prominent/complete question cleanly AND set 'multipleQuestionsFound' to true with a brief 'shortNote' in " + noteLang + " telling the student they can edit or specify another question number.",
+    "- If multiple questions are visible and NO hint was given, extract the most prominent/complete question cleanly AND set 'multipleQuestionsFound' to true with a brief 'shortNote' in " +
+      noteLang +
+      " telling the student they can edit or specify another question number.",
     "- If the photo shows a biology/physics/chemistry diagram or textbook paragraph instead of a numerical, turn it into a clear study prompt (e.g. 'Explain <exact topic/diagram shown> with well-labelled diagram').",
     "- If the image is blurry, blank, or has no readable study content, set 'extractedText' to 'UNREADABLE' and explain briefly in 'shortNote'.",
     "- Set 'detectedSubject' to one of: Maths, Physics, Chemistry, Biology, Science, Accountancy, Economics, Business Studies, History, Geography, Political Science, English, Hindi, Computer Science, General.",
@@ -213,78 +241,99 @@ export async function POST(request: Request) {
     : "Extract the exact question, numerical, or textbook topic from this photo cleanly.";
 
   const models = getVisionModelChain();
-  let lastErrorMsg = "Photo read nahi ho paayi. Ek baar aur clear photo try karo.";
+  let lastErrorMsg =
+    "Photo read nahi ho paayi. Ek baar aur clear photo try karo.";
+
+  const runScanAttempt = async (model: string) => {
+    const timeoutMs = /^gemini-3\.6/i.test(model) ? 25_000 : 18_000;
+    const response = await withTimeout(
+      ai.models.generateContent({
+        model,
+        contents: [
+          {
+            role: "user",
+            parts: [
+              {
+                inlineData: {
+                  mimeType,
+                  data: cleanBase64,
+                },
+              },
+              { text: promptText },
+            ],
+          },
+        ],
+        config: {
+          systemInstruction,
+          responseMimeType: "application/json",
+          temperature: 0.1,
+          maxOutputTokens: 1500,
+        },
+      }),
+      timeoutMs,
+      `scan-${model}`
+    );
+
+    const rawText = typeof response.text === "string" ? response.text : "";
+    if (!rawText) return null;
+
+    const parsedJson = safeParseJson(rawText);
+    const validated = ScanOutputSchema.safeParse(parsedJson);
+    if (!validated.success) return null;
+    return validated.data;
+  };
 
   for (const model of models) {
-    const started = Date.now();
-    try {
-      const response = await withTimeout(
-        ai.models.generateContent({
-          model,
-          contents: [
+    for (let attemptIdx = 0; attemptIdx < 2; attemptIdx++) {
+      const started = Date.now();
+      try {
+        const data = await runScanAttempt(model);
+        if (!data) break;
+
+        if (data.extractedText.toUpperCase() === "UNREADABLE") {
+          return NextResponse.json(
             {
-              role: "user",
-              parts: [
-                {
-                  inlineData: {
-                    mimeType,
-                    data: cleanBase64,
-                  },
-                },
-                { text: promptText },
-              ],
+              ok: false,
+              message:
+                data.shortNote ||
+                "Photo thodi blurry hai ya text clear nahi dikha. Achhi light me dubara click karo.",
             },
-          ],
-          config: {
-            systemInstruction,
-            responseMimeType: "application/json",
-            temperature: 0.1,
-            maxOutputTokens: 1500,
-          },
-        }),
-        20_000,
-        `scan-${model}`
-      );
+            { status: 422 }
+          );
+        }
 
-      const rawText = typeof response.text === "string" ? response.text : "";
-      if (!rawText) continue;
-
-      const parsedJson = safeParseJson(rawText);
-      const validated = ScanOutputSchema.safeParse(parsedJson);
-      if (!validated.success) continue;
-
-      if (validated.data.extractedText.toUpperCase() === "UNREADABLE") {
-        return NextResponse.json(
-          {
-            ok: false,
-            message:
-              validated.data.shortNote ||
-              "Photo thodi blurry hai ya text clear nahi dikha. Achhi light me dubara click karo.",
-          },
-          { status: 422 }
+        console.log(`[scan] ${model} OK in ${Date.now() - started}ms`);
+        return NextResponse.json({
+          ok: true,
+          model,
+          ...data,
+        });
+      } catch (err) {
+        const elapsed = Date.now() - started;
+        const rawMsg = err instanceof Error ? err.message : String(err);
+        console.warn(
+          `[scan] ${model} FAIL (${elapsed}ms): ${rawMsg.slice(0, 180)}`
         );
-      }
 
-      console.log(`[scan] ${model} OK in ${Date.now() - started}ms`);
-      return NextResponse.json({
-        ok: true,
-        model,
-        ...validated.data,
-      });
-    } catch (err) {
-      const rawMsg = err instanceof Error ? err.message : String(err);
-      console.warn(`[scan] ${model} FAIL: ${rawMsg.slice(0, 180)}`);
+        if (/api[_\s-]?key|401|403|permission|unauth/i.test(rawMsg)) {
+          return NextResponse.json(
+            { ok: false, message: "GEMINI_API_KEY invalid ya unauthorized hai." },
+            { status: 401 }
+          );
+        }
 
-      if (/api[_\s-]?key|401|403|permission|unauth/i.test(rawMsg)) {
-        return NextResponse.json(
-          { ok: false, message: "GEMINI_API_KEY invalid ya unauthorized hai." },
-          { status: 401 }
-        );
-      }
-      if (/429|quota|rate limit|resource_exhausted/i.test(rawMsg)) {
-        lastErrorMsg = "Rate limit hit hua (429). Thodi der baad try karo.";
-      } else if (/503|unavailable|overloaded/i.test(rawMsg)) {
-        lastErrorMsg = "Server busy hai (503). Ek baar dubara try karo.";
+        const is503 = /503|unavailable|overloaded/i.test(rawMsg);
+        if (is503) {
+          lastErrorMsg = "Server busy hai (503). Ek baar dubara try karo.";
+          if (attemptIdx === 0 && elapsed < 3_500 && /flash-lite/i.test(model)) {
+            console.log(`[scan] quick 503 retry on ${model} after 600ms`);
+            await sleep(600);
+            continue;
+          }
+        } else if (/429|quota|rate limit|resource_exhausted/i.test(rawMsg)) {
+          lastErrorMsg = "Rate limit hit hua (429). Thodi der baad try karo.";
+        }
+        break;
       }
     }
   }

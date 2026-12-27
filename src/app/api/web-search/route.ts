@@ -3,7 +3,7 @@ import { GoogleGenAI } from "@google/genai";
 import type { LanguageMode } from "@/types/curriculum";
 
 export const runtime = "nodejs";
-export const maxDuration = 30;
+export const maxDuration = 45;
 
 interface SearchSource {
   title: string;
@@ -11,7 +11,63 @@ interface SearchSource {
   domain: string;
 }
 
-const MODELS = ["gemini-2.5-flash", "gemini-2.0-flash"] as const;
+const VERIFIED_SEARCH_MODELS = [
+  "gemini-3.5-flash-lite",
+  "gemini-3.1-flash-lite",
+  "gemini-3.6-flash",
+] as const;
+
+function getSearchModelChain(): string[] {
+  const primary = process.env.GEMINI_MODEL?.trim() || "gemini-3.5-flash-lite";
+  const extras = (
+    process.env.GEMINI_FALLBACK_MODELS?.trim() ||
+    "gemini-3.1-flash-lite,gemini-3.6-flash"
+  )
+    .split(",")
+    .map((m) => m.trim())
+    .filter(
+      (m) =>
+        Boolean(m) &&
+        !m.endsWith("-latest") &&
+        !/^gemini-2\.(0|5)/i.test(m)
+    );
+
+  const validPrimary = /^gemini-2\.(0|5)/i.test(primary)
+    ? "gemini-3.5-flash-lite"
+    : primary;
+
+  return Array.from(
+    new Set([validPrimary, ...extras, ...VERIFIED_SEARCH_MODELS])
+  ).slice(0, 3);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function withTimeout<T>(
+  promise: Promise<T>,
+  ms: number,
+  label: string
+): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(
+        new Error(`TIMEOUT:${label} took longer than ${Math.round(ms / 1000)}s`)
+      );
+    }, ms);
+
+    promise
+      .then((value) => {
+        clearTimeout(timer);
+        resolve(value);
+      })
+      .catch((err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+  });
+}
 
 function getDomainLabel(url: string, title?: string): string {
   try {
@@ -143,7 +199,10 @@ export async function POST(req: NextRequest) {
         ? body.language
         : "hinglish";
 
-    const ai = new GoogleGenAI({ apiKey });
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: { apiVersion: "v1beta" },
+    });
     const systemInstruction = buildSearchInstruction(
       classLevel,
       subject,
@@ -152,49 +211,83 @@ export async function POST(req: NextRequest) {
 
     const userPrompt = `Student Query (Class ${classLevel}, ${subject}): ${query}\n\nSearch the live web for the most accurate, up-to-date facts and answer clearly.`;
 
+    const models = getSearchModelChain();
     let lastError: unknown = null;
 
-    for (const model of MODELS) {
-      try {
-        const response = await ai.models.generateContent({
-          model,
-          contents: userPrompt,
-          config: {
-            systemInstruction,
-            tools: [{ googleSearch: {} }],
-            temperature: 0.25,
-          },
-        });
-
-        const answer = (response.text ?? "").trim();
-        if (!answer) {
-          throw new Error("Empty web search response.");
-        }
-
-        const { sources, searchQueries } = extractGroundingData(response);
-
-        return NextResponse.json({
-          ok: true,
-          query,
-          answer,
-          sources,
-          searchQueries,
-          model,
-          searchedAt: Date.now(),
-        });
-      } catch (err) {
-        lastError = err;
-        const msg = err instanceof Error ? err.message : String(err);
-        // If quota/rate-limit hit, stop retrying other models blindly
-        if (/429|quota|rate limit|resource_exhausted/i.test(msg)) {
-          return NextResponse.json(
-            {
-              ok: false,
-              message:
-                "Live web search limit temporarily reached. Try again in a minute or switch off Web mode for normal NCERT lessons.",
-            },
-            { status: 429 }
+    for (const model of models) {
+      for (let attemptIdx = 0; attemptIdx < 2; attemptIdx++) {
+        const started = Date.now();
+        const timeoutMs = /^gemini-3\.6/i.test(model) ? 24_000 : 18_000;
+        try {
+          const response = await withTimeout(
+            ai.models.generateContent({
+              model,
+              contents: userPrompt,
+              config: {
+                systemInstruction,
+                tools: [{ googleSearch: {} }],
+                temperature: 0.25,
+              },
+            }),
+            timeoutMs,
+            `web-search-${model}`
           );
+
+          const answer = (response.text ?? "").trim();
+          if (!answer) {
+            throw new Error("Empty web search response.");
+          }
+
+          const { sources, searchQueries } = extractGroundingData(response);
+          console.log(`[web-search] ${model} OK in ${Date.now() - started}ms`);
+
+          return NextResponse.json({
+            ok: true,
+            query,
+            answer,
+            sources,
+            searchQueries,
+            model,
+            searchedAt: Date.now(),
+          });
+        } catch (err) {
+          lastError = err;
+          const elapsed = Date.now() - started;
+          const msg = err instanceof Error ? err.message : String(err);
+          console.warn(
+            `[web-search] ${model} FAIL (${elapsed}ms): ${msg.slice(0, 180)}`
+          );
+
+          if (/api[_\s-]?key|401|403|permission|unauth/i.test(msg)) {
+            return NextResponse.json(
+              { ok: false, message: "GEMINI_API_KEY invalid ya unauthorized hai." },
+              { status: 401 }
+            );
+          }
+
+          if (/429|quota|rate limit|resource_exhausted/i.test(msg)) {
+            return NextResponse.json(
+              {
+                ok: false,
+                message:
+                  "Live web search limit temporarily reached. Try again in a minute or switch off Web mode for normal NCERT lessons.",
+              },
+              { status: 429 }
+            );
+          }
+
+          const is503 = /503|unavailable|overloaded/i.test(msg);
+          if (
+            is503 &&
+            attemptIdx === 0 &&
+            elapsed < 3_500 &&
+            /flash-lite/i.test(model)
+          ) {
+            console.log(`[web-search] quick 503 retry on ${model} after 600ms`);
+            await sleep(600);
+            continue;
+          }
+          break;
         }
       }
     }

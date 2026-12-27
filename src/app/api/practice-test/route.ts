@@ -2,6 +2,11 @@ import dns from "node:dns";
 import { NextResponse } from "next/server";
 import { GoogleGenAI } from "@google/genai";
 import { z } from "zod";
+import { validatePracticeMcq } from "@/lib/mathEval";
+import {
+  MathVerificationStatusSchema,
+  type MathVerificationStatus,
+} from "@/types/lesson";
 
 try {
   dns.setDefaultResultOrder("ipv4first");
@@ -27,6 +32,7 @@ const PracticeQuestionSchema = z.object({
   options: z.array(z.string().min(1)).length(4),
   answerIndex: z.number().int().min(0).max(3),
   explanation: z.string().min(5),
+  verificationStatus: MathVerificationStatusSchema.optional(),
 });
 
 const PracticeTestSchema = z.object({
@@ -36,6 +42,22 @@ const PracticeTestSchema = z.object({
 });
 
 export type PracticeTestData = z.infer<typeof PracticeTestSchema>;
+
+interface QaEvaluatedQuestion {
+  question: PracticeTestData["questions"][number];
+  status: MathVerificationStatus;
+  issues: string[];
+}
+
+const VERIFIED_TEST_MODELS = [
+  "gemini-3.5-flash-lite",
+  "gemini-3.1-flash-lite",
+  "gemini-3.6-flash",
+] as const;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function withTimeout<T>(
   promise: Promise<T>,
@@ -150,16 +172,97 @@ function repairLatexControlChars(text: string): string {
 }
 
 function getModelChain(): string[] {
-  const primary = process.env.GEMINI_MODEL?.trim() || "gemini-3.1-flash-lite";
+  const primary = process.env.GEMINI_MODEL?.trim() || "gemini-3.5-flash-lite";
   const extras = (
     process.env.GEMINI_FALLBACK_MODELS?.trim() ||
-    "gemini-3.5-flash-lite,gemini-3.5-flash"
+    "gemini-3.1-flash-lite,gemini-3.6-flash"
   )
     .split(",")
     .map((m) => m.trim())
-    .filter((m) => Boolean(m) && !m.endsWith("-latest"));
+    .filter(
+      (m) =>
+        Boolean(m) &&
+        !m.endsWith("-latest") &&
+        !/^gemini-2\.(0|5)/i.test(m) &&
+        !/^gemini-3\.5-flash$/i.test(m)
+    );
 
-  return Array.from(new Set([primary, ...extras])).slice(0, 3);
+  const validPrimary =
+    /^gemini-2\.(0|5)/i.test(primary) || /^gemini-3\.5-flash$/i.test(primary)
+      ? "gemini-3.5-flash-lite"
+      : primary;
+
+  return Array.from(
+    new Set([validPrimary, ...extras, ...VERIFIED_TEST_MODELS])
+  ).slice(0, 3);
+}
+
+function parseAndSanitizeTest(rawText: string): PracticeTestData | null {
+  const extracted = extractJsonObject(rawText);
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(repairJsonLatexEscapes(extracted));
+  } catch {
+    try {
+      parsedJson = JSON.parse(extracted);
+    } catch {
+      return null;
+    }
+  }
+
+  const validated = PracticeTestSchema.safeParse(parsedJson);
+  if (!validated.success) {
+    console.warn(
+      "[practice-test] schema issue:",
+      validated.error.issues[0]?.message
+    );
+    return null;
+  }
+
+  return {
+    title: repairLatexControlChars(validated.data.title),
+    timeLimitSec: validated.data.timeLimitSec,
+    questions: validated.data.questions.map((q, idx) => ({
+      ...q,
+      id: idx + 1,
+      conceptTag: repairLatexControlChars(q.conceptTag),
+      question: repairLatexControlChars(q.question),
+      options: q.options.map(repairLatexControlChars),
+      explanation: repairLatexControlChars(q.explanation),
+    })),
+  };
+}
+
+function evaluatePracticeTestQa(test: PracticeTestData): {
+  evaluated: QaEvaluatedQuestion[];
+  failed: QaEvaluatedQuestion[];
+  verifiedCount: number;
+  needsReviewCount: number;
+} {
+  const evaluated: QaEvaluatedQuestion[] = test.questions.map((q) => {
+    const qa = validatePracticeMcq({
+      question: q.question,
+      options: q.options,
+      answerIndex: q.answerIndex,
+      explanation: q.explanation,
+    });
+    return {
+      question: {
+        ...q,
+        verificationStatus: qa.status,
+      },
+      status: qa.status,
+      issues: qa.issues,
+    };
+  });
+
+  const failed = evaluated.filter((e) => e.status === "failed_validation");
+  const verifiedCount = evaluated.filter((e) => e.status === "verified").length;
+  const needsReviewCount = evaluated.filter(
+    (e) => e.status === "needs_review"
+  ).length;
+
+  return { evaluated, failed, verifiedCount, needsReviewCount };
 }
 
 export async function POST(request: Request) {
@@ -206,12 +309,14 @@ export async function POST(request: Request) {
         req.classLevel +
         (req.examMode === "competitive" ? " competitive exam" : " board exam") +
         ")",
-      "ACCURACY RULES:",
-      "- Double-check every arithmetic calculation and option before setting 'answerIndex' (0 to 3).",
-      "- Make all 4 options distinct and plausible (avoid 'All of the above' unless necessary).",
+      "STRICT MATHEMATICAL & QA RULES:",
+      "- Solve every numerical/symbolic question independently BEFORE writing the 4 options and setting 'answerIndex' (0 to 3).",
+      "- Ensure all 4 options are mathematically distinct (never include two equivalent forms like 1/2 and 0.5) and that EXACTLY ONE option is correct.",
+      "- Respect domains, singularities, improper limits, integration constants (+C), and inverse-trig principal value branches.",
+      "- Never invent false formulas or ambiguous distractors; avoid 'All of the above' / 'None of the above' unless mathematically unambiguous.",
       "- Set 'conceptTag' to a short 2-4 word sub-topic name (e.g., 'Limits of Integration', 'Nernst Equation', 'Pulmonary Loop') so weak areas can be diagnosed.",
-      "- Wrap ALL math/chemical formulas in $...$ and DOUBLE-ESCAPE LaTeX backslashes in JSON strings (\\\\frac, \\\\sqrt, \\\\int).",
-      "- Keep 'explanation' to 2 crisp sentences showing exactly WHY the correct option works.",
+      "- Keep mathematical notation consistent: wrap ALL math/chemical expressions in balanced $...$ and DOUBLE-ESCAPE LaTeX backslashes in JSON strings (\\\\frac, \\\\sqrt, \\\\int).",
+      "- Keep 'explanation' to 2 crisp sentences proving WHY the marked option is correct (matching 'answerIndex' 100%).",
       'Return ONLY valid JSON: { "title": string, "timeLimitSec": number, "questions": [{ "id": number, "difficulty": "easy"|"medium"|"hard", "conceptTag": string, "question": string, "options": [string, string, string, string], "answerIndex": number, "explanation": string }] }',
     ].join("\n");
 
@@ -232,75 +337,161 @@ export async function POST(request: Request) {
 
     for (let i = 0; i < models.length; i++) {
       const model = models[i];
-      const timeoutMs = i === 0 ? 40_000 : 30_000;
-      const started = Date.now();
+      const timeoutMs = /^gemini-3\.6/i.test(model) ? 40_000 : 30_000;
 
-      try {
-        const response = await withTimeout(
-          ai.models.generateContent({
-            model,
-            contents: userPrompt,
-            config: {
-              systemInstruction,
-              responseMimeType: "application/json",
-              temperature: 0.25,
-            },
-          }),
-          timeoutMs,
-          `practice-test-${model}`
-        );
-
-        const rawText = typeof response.text === "string" ? response.text : "";
-        if (!rawText) continue;
-
-        const extracted = extractJsonObject(rawText);
-        let parsedJson: unknown;
+      for (let attemptIdx = 0; attemptIdx < 2; attemptIdx++) {
+        const started = Date.now();
         try {
-          parsedJson = JSON.parse(repairJsonLatexEscapes(extracted));
-        } catch {
-          parsedJson = JSON.parse(extracted);
-        }
+          const response = await withTimeout(
+            ai.models.generateContent({
+              model,
+              contents: userPrompt,
+              config: {
+                systemInstruction,
+                responseMimeType: "application/json",
+                temperature: 0.2,
+              },
+            }),
+            timeoutMs,
+            `practice-test-${model}`
+          );
 
-        const validated = PracticeTestSchema.safeParse(parsedJson);
-        if (!validated.success) {
+          const rawText = typeof response.text === "string" ? response.text : "";
+          if (!rawText) break;
+
+          let candidateTest = parseAndSanitizeTest(rawText);
+          if (!candidateTest) break;
+
+          let qa = evaluatePracticeTestQa(candidateTest);
+          let retried = false;
+
+          // If any MCQ failed automated mathematical/structural validation, retry once with exact diagnostics
+          if (qa.failed.length > 0) {
+            retried = true;
+            const failureFeedback = qa.failed
+              .map(
+                (f) =>
+                  `- Q${f.question.id} ("${f.question.question.slice(0, 90)}"): ${f.issues.join("; ")}`
+              )
+              .join("\n");
+            console.warn(
+              `[practice-test-qa] ${model} failed ${qa.failed.length} MCQ(s), retrying once:\n${failureFeedback}`
+            );
+
+            try {
+              const retryResponse = await withTimeout(
+                ai.models.generateContent({
+                  model,
+                  contents: [
+                    userPrompt,
+                    "",
+                    "AUTOMATED QA FOUND ERRORS IN THE PREVIOUS PRACTICE TEST:",
+                    failureFeedback,
+                    "Regenerate all 5 MCQs cleanly, fixing every mathematical error, duplicate/ambiguous option, and LaTeX delimiter mismatch. Verify every answer key independently before returning JSON.",
+                  ].join("\n"),
+                  config: {
+                    systemInstruction,
+                    responseMimeType: "application/json",
+                    temperature: 0.12,
+                  },
+                }),
+                timeoutMs,
+                `practice-test-retry-${model}`
+              );
+              const retryText =
+                typeof retryResponse.text === "string"
+                  ? retryResponse.text
+                  : "";
+              const retriedParsed = retryText
+                ? parseAndSanitizeTest(retryText)
+                : null;
+              if (retriedParsed) {
+                const retryQa = evaluatePracticeTestQa(retriedParsed);
+                if (retryQa.failed.length <= qa.failed.length) {
+                  candidateTest = retriedParsed;
+                  qa = retryQa;
+                }
+              }
+            } catch (retryErr) {
+              console.warn(
+                `[practice-test-qa] retry error: ${retryErr instanceof Error ? retryErr.message : String(retryErr)}`
+              );
+            }
+          }
+
+          // Keep only non-failed questions; require at least 3 valid/reviewable MCQs
+          const publishable = qa.evaluated
+            .filter((e) => e.status !== "failed_validation")
+            .map((e, idx) => ({
+              ...e.question,
+              id: idx + 1,
+            }));
+
+          if (publishable.length < 3) {
+            console.warn(
+              `[practice-test-qa] ${model} rejected: only ${publishable.length} publishable questions after QA.`
+            );
+            lastErrorMsg =
+              "Generated questions did not pass mathematical answer-key checks. Please try again.";
+            break;
+          }
+
+          const cleanTest: PracticeTestData = {
+            title: candidateTest.title,
+            timeLimitSec: candidateTest.timeLimitSec,
+            questions: publishable,
+          };
+
+          console.log(
+            `[practice-test] ${model} OK (${cleanTest.questions.length} Qs, verified=${qa.verifiedCount}, review=${qa.needsReviewCount}, dropped=${qa.failed.length}) in ${Date.now() - started}ms`
+          );
+
+          return NextResponse.json({
+            ok: true,
+            test: cleanTest,
+            model,
+            qaSummary: {
+              verifiedCount: qa.verifiedCount,
+              needsReviewCount: qa.needsReviewCount,
+              droppedCount: qa.failed.length,
+              retried,
+            },
+          });
+        } catch (err) {
+          const elapsed = Date.now() - started;
+          const rawMsg = err instanceof Error ? err.message : String(err);
           console.warn(
-            `[practice-test] ${model} schema issue:`,
-            validated.error.issues[0]?.message
+            `[practice-test] ${model} FAIL (${elapsed}ms): ${rawMsg.slice(0, 180)}`
           );
-          continue;
-        }
+          if (/api[_\s-]?key|401|403/i.test(rawMsg)) {
+            return NextResponse.json(
+              { ok: false, message: "GEMINI_API_KEY invalid ya unauthorized hai." },
+              { status: 401 }
+            );
+          }
 
-        const cleanTest: PracticeTestData = {
-          title: repairLatexControlChars(validated.data.title),
-          timeLimitSec: validated.data.timeLimitSec,
-          questions: validated.data.questions.map((q, idx) => ({
-            ...q,
-            id: idx + 1,
-            conceptTag: repairLatexControlChars(q.conceptTag),
-            question: repairLatexControlChars(q.question),
-            options: q.options.map(repairLatexControlChars),
-            explanation: repairLatexControlChars(q.explanation),
-          })),
-        };
-
-        console.log(
-          `[practice-test] ${model} OK (${cleanTest.questions.length} Qs) in ${Date.now() - started}ms`
-        );
-        return NextResponse.json({ ok: true, test: cleanTest, model });
-      } catch (err) {
-        const rawMsg = err instanceof Error ? err.message : String(err);
-        console.warn(
-          `[practice-test] ${model} FAIL (${Date.now() - started}ms): ${rawMsg.slice(0, 180)}`
-        );
-        if (/api[_\s-]?key|401|403/i.test(rawMsg)) {
-          return NextResponse.json(
-            { ok: false, message: "GEMINI_API_KEY invalid ya unauthorized hai." },
-            { status: 401 }
-          );
+          const is503 = /503|unavailable|overloaded/i.test(rawMsg);
+          if (is503) {
+            lastErrorMsg = "Server busy hai (503). Ek baar dubara try karo.";
+            if (
+              attemptIdx === 0 &&
+              elapsed < 3_500 &&
+              /flash-lite/i.test(model)
+            ) {
+              console.log(
+                `[practice-test] quick 503 retry on ${model} after 600ms`
+              );
+              await sleep(600);
+              continue;
+            }
+          } else if (/429|quota|rate limit|resource_exhausted/i.test(rawMsg)) {
+            lastErrorMsg = "Rate limit hit hua (429). Thodi der baad try karo.";
+          } else {
+            lastErrorMsg =
+              "Practice test load hone me issue aaya. Dubara try karo.";
+          }
+          break;
         }
-        lastErrorMsg = /429|quota|rate limit/i.test(rawMsg)
-          ? "Rate limit hit hua (429). Thodi der baad try karo."
-          : "Practice test load hone me issue aaya. Dubara try karo.";
       }
     }
 

@@ -2,13 +2,13 @@
 
 :root {
   color-scheme: light;
-  --background: #faf5eb;
-  --foreground: #181715;
-  --paper-surface: #fffdf9;
-  --paper-line: #e8e0d2;
-  --ink-muted: #686259;
-  --highlight: #fde047;
-  --highlight-soft: #fef0a6;
+  --background: #ffffff;
+  --foreground: #111113;
+  --paper-surface: #ffffff;
+  --paper-line: #e4e4e7;
+  --ink-muted: #52525b;
+  --highlight: #facc15;
+  --highlight-soft: #fef08a;
   --accent: #2563eb;
 }
 
@@ -47,33 +47,132 @@ body {
   color: var(--foreground);
 }
 
-/* Warm sunlit editorial paper canvas — inviting, tactile, zero harsh white glare */
+/* Crisp modern white canvas with a restrained golden-yellow hero glow */
 .bg-crackly-canvas {
-  background-color: #faf5eb;
+  background-color: #ffffff;
   background-image:
-    radial-gradient(ellipse 75% 45% at 50% -4%, rgba(253, 224, 71, 0.22), transparent 65%),
-    radial-gradient(ellipse 45% 35% at 92% 18%, rgba(251, 191, 36, 0.11), transparent 60%),
-    radial-gradient(ellipse 45% 35% at 8% 24%, rgba(147, 197, 253, 0.12), transparent 60%),
-    radial-gradient(rgba(24, 23, 21, 0.045) 0.75px, transparent 0.75px);
-  background-size: 100% 100%, 100% 100%, 100% 100%, 26px 26px;
+    radial-gradient(ellipse 68% 36% at 50% -6%, rgba(250, 204, 21, 0.16), transparent 62%),
+    radial-gradient(ellipse 36% 24% at 88% 12%, rgba(250, 204, 21, 0.07), transparent 58%),
+    radial-gradient(rgba(17, 17, 19, 0.045) 0.75px, transparent 0.75px);
+  background-size: 100% 100%, 100% 100%, 26px 26px;
 }
 
-/* Dark Obsidian Dotted Notebook — Crackly Classroom Signature Surface */
+/* Legacy dark notebook helpers preserved for compatibility */
 .bg-dark-notebook {
-  background-color: #0b0f17;
-  background-image:
-    radial-gradient(ellipse 65% 35% at 50% 0%, rgba(37, 99, 235, 0.14), transparent 65%),
-    radial-gradient(rgba(148, 163, 184, 0.14) 1px, transparent 1px);
-  background-size: 100% 100%, 24px 24px;
+  background-color: #111113;
 }
 
 .bg-dark-sheet {
-  background-color: #111622;
-  background-image: radial-gradient(rgba(148, 163, 184, 0.1) 1px, transparent 1px);
-  background-size: 22px 22px;
+  background-color: #161619;
 }
 
-/* Handwritten marker swipe for dark notebook headings */
+/* ============================================================================
+   CRACKLY MATTE STUDIO — LOCKED BORDERLESS CHARCOAL CLASSROOM (#111113)
+   ============================================================================ */
+
+.crackly-classroom-dark {
+  color-scheme: dark;
+  background-color: #111113;
+  color: #f4f4f0;
+}
+
+.crackly-classroom-dark ::selection {
+  background-color: rgba(129, 140, 248, 0.28);
+  color: #ffffff;
+}
+
+.crackly-classroom-dark * {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
+}
+
+.crackly-classroom-dark *::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.crackly-classroom-dark *::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.crackly-classroom-dark *::-webkit-scrollbar-thumb {
+  background-color: rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+}
+
+.crackly-classroom-dark *::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* Active spoken formula subtle periwinkle-indigo pill */
+.crackly-formula-highlight {
+  display: inline-block;
+  padding: 0.06em 0.36em;
+  border-radius: 6px;
+  background-color: rgba(129, 140, 248, 0.17);
+  box-shadow: inset 0 0 0 1px rgba(129, 140, 248, 0.3);
+  color: #f8fafc;
+}
+
+/* Ultra-thin hairline range slider (locked Crackly Matte Studio control) */
+.crackly-hairline-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 18px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.crackly-hairline-slider:focus {
+  outline: none;
+}
+
+.crackly-hairline-slider::-webkit-slider-runnable-track {
+  height: 1px;
+  background: rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+}
+
+.crackly-hairline-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 11px;
+  height: 11px;
+  margin-top: -5px;
+  border-radius: 999px;
+  background: #111113;
+  border: 1.5px solid #e4e4e7;
+  transition: transform 0.15s ease, border-color 0.15s ease;
+}
+
+.crackly-hairline-slider:hover::-webkit-slider-thumb,
+.crackly-hairline-slider:focus::-webkit-slider-thumb {
+  border-color: #818cf8;
+  transform: scale(1.16);
+}
+
+.crackly-hairline-slider::-moz-range-track {
+  height: 1px;
+  background: rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+}
+
+.crackly-hairline-slider::-moz-range-thumb {
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  background: #111113;
+  border: 1.5px solid #e4e4e7;
+  transition: transform 0.15s ease, border-color 0.15s ease;
+}
+
+.crackly-hairline-slider:hover::-moz-range-thumb,
+.crackly-hairline-slider:focus::-moz-range-thumb {
+  border-color: #818cf8;
+  transform: scale(1.16);
+}
+
+/* Marker & paper helpers preserved for other pages */
 .marker-heading-blue {
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
@@ -81,8 +180,8 @@ body {
   border-radius: 8px;
   background-image: linear-gradient(
     102deg,
-    rgba(37, 99, 235, 0.34) 0%,
-    rgba(56, 189, 248, 0.22) 100%
+    rgba(129, 140, 248, 0.26) 0%,
+    rgba(110, 231, 183, 0.16) 100%
   );
 }
 
@@ -93,17 +192,16 @@ body {
   border-radius: 8px;
   background-image: linear-gradient(
     102deg,
-    rgba(245, 158, 11, 0.32) 0%,
-    rgba(251, 191, 36, 0.18) 100%
+    rgba(245, 158, 11, 0.28) 0%,
+    rgba(251, 191, 36, 0.16) 100%
   );
 }
 
-/* Teacher pen wavy underlines */
 .wavy-blue {
   text-decoration-line: underline;
   text-decoration-style: wavy;
-  text-decoration-color: #38bdf8;
-  text-decoration-thickness: 1.8px;
+  text-decoration-color: #818cf8;
+  text-decoration-thickness: 1.6px;
   text-underline-offset: 4px;
 }
 
@@ -111,45 +209,42 @@ body {
   text-decoration-line: underline;
   text-decoration-style: wavy;
   text-decoration-color: #fbbf24;
-  text-decoration-thickness: 1.8px;
+  text-decoration-thickness: 1.6px;
   text-underline-offset: 4px;
 }
 
 .wavy-emerald {
   text-decoration-line: underline;
   text-decoration-style: wavy;
-  text-decoration-color: #34d399;
-  text-decoration-thickness: 1.8px;
+  text-decoration-color: #6ee7b7;
+  text-decoration-thickness: 1.6px;
   text-underline-offset: 4px;
 }
 
-/* Soft notebook grid — used inside Classroom & Smart Board */
 .bg-paper-grid {
-  background-color: #fffdf9;
+  background-color: #ffffff;
   background-image:
-    linear-gradient(to right, rgba(24, 23, 21, 0.035) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(24, 23, 21, 0.035) 1px, transparent 1px);
+    linear-gradient(to right, rgba(17, 17, 19, 0.035) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(17, 17, 19, 0.035) 1px, transparent 1px);
   background-size: 26px 26px;
 }
 
-/* Fine dotted journal canvas for diagrams */
 .bg-paper-dots {
-  background-color: #fdfaf3;
-  background-image: radial-gradient(rgba(24, 23, 21, 0.09) 1px, transparent 1px);
+  background-color: #fafafa;
+  background-image: radial-gradient(rgba(17, 17, 19, 0.07) 1px, transparent 1px);
   background-size: 20px 20px;
 }
 
-/* Warm textbook highlighter marker */
 .highlighter-mark {
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
-  padding-inline: 0.16em;
-  border-radius: 5px;
+  padding-inline: 0.14em;
+  border-radius: 4px;
   background-image: linear-gradient(
     to top,
-    #fef08a 0%,
-    #fef08a 42%,
-    transparent 42%
+    #facc15 0%,
+    #facc15 32%,
+    transparent 32%
   );
 }
 
@@ -157,43 +252,129 @@ body {
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
   padding-inline: 0.2em;
-  border-radius: 5px;
-  background-color: #d9f9e6;
+  border-radius: 6px;
+  background-color: #ecfdf5;
 }
 
 .highlighter-sky {
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
   padding-inline: 0.2em;
-  border-radius: 5px;
-  background-color: #dbeafe;
+  border-radius: 6px;
+  background-color: #eff6ff;
 }
 
 .highlighter-lavender {
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
   padding-inline: 0.2em;
-  border-radius: 5px;
-  background-color: #ede9fe;
+  border-radius: 6px;
+  background-color: #f5f3ff;
 }
 
-/* Tactile floating desk shadows */
 .shadow-soft {
   box-shadow:
-    0 1px 2px rgba(45, 34, 18, 0.05),
-    0 10px 28px -14px rgba(45, 34, 18, 0.11);
+    0 1px 2px rgba(17, 17, 19, 0.04),
+    0 10px 28px -14px rgba(17, 17, 19, 0.09);
 }
 
 .shadow-notebook {
   box-shadow:
-    0 2px 4px rgba(45, 34, 18, 0.04),
-    0 24px 64px -22px rgba(45, 34, 18, 0.18),
-    0 0 0 1px rgba(45, 34, 18, 0.07);
+    0 2px 6px rgba(17, 17, 19, 0.04),
+    0 24px 60px -24px rgba(17, 17, 19, 0.14),
+    0 0 0 1px rgba(17, 17, 19, 0.07);
 }
 
-/* Safe-area padding for mobile gesture bars */
 .pb-safe {
   padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+/* ============================================================================
+   CRACKLY MATHEMATICAL TYPOGRAPHY, CONTRAST & OVERFLOW SAFETY (KaTeX)
+   ============================================================================ */
+
+.crackly-math-block {
+  -webkit-overflow-scrolling: touch;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
+}
+
+.crackly-math-block::-webkit-scrollbar {
+  height: 5px;
+}
+
+.crackly-math-block::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.crackly-math-block::-webkit-scrollbar-thumb {
+  background-color: rgba(255, 255, 255, 0.18);
+  border-radius: 999px;
+}
+
+.crackly-math-block .katex-display {
+  margin: 0.35rem 0;
+  overflow: visible;
+  text-align: left;
+}
+
+.crackly-math-block .katex {
+  font-size: 1.2em;
+  line-height: 1.55;
+}
+
+.crackly-math-inline .katex {
+  font-size: 1.06em;
+  line-height: 1.38;
+}
+
+.katex .mfrac .frac-line {
+  border-bottom-width: 0.068em;
+  min-height: 1px;
+}
+
+.katex .msqrt > .vlist-t > .vlist-r > .vlist > span:nth-child(2) {
+  border-top-width: 0.062em;
+}
+
+.crackly-dark-math {
+  color-scheme: dark;
+  color: #f4f4f0;
+}
+
+.crackly-dark-math strong,
+.crackly-dark-math b {
+  color: #ffffff;
+}
+
+.crackly-dark-math .katex,
+.crackly-dark-math .katex-display {
+  color: #f4f4f0;
+}
+
+.crackly-dark-math .katex .mfrac .frac-line {
+  border-color: rgba(244, 244, 240, 0.88);
+}
+
+.crackly-dark-math .crackly-math-block {
+  scrollbar-color: rgba(244, 244, 240, 0.2) transparent;
+}
+
+.crackly-dark-math .crackly-math-block::-webkit-scrollbar-thumb {
+  background-color: rgba(244, 244, 240, 0.2);
+}
+
+@media (max-width: 640px) {
+  .crackly-math-block .katex {
+    font-size: 1.05em;
+    line-height: 1.48;
+  }
+
+  .crackly-math-inline .katex {
+    font-size: 1.02em;
+  }
 }
 
 /* Smooth lightweight marquee */
@@ -216,11 +397,11 @@ body {
   animation-play-state: paused;
 }
 
-/* Voice bar pulse */
+/* Subtle voice bar pulse */
 @keyframes crackly-voice-bar {
   0%,
   100% {
-    transform: scaleY(0.3);
+    transform: scaleY(0.28);
   }
   50% {
     transform: scaleY(1);
@@ -228,8 +409,8 @@ body {
 }
 
 .animate-voice-bar {
-  transform-origin: bottom;
-  animation: crackly-voice-bar 0.8s ease-in-out infinite;
+  transform-origin: center;
+  animation: crackly-voice-bar 0.85s ease-in-out infinite;
 }
 
 .no-scrollbar::-webkit-scrollbar {
@@ -247,5 +428,68 @@ body {
   .animate-crackly-marquee,
   .animate-voice-bar {
     animation: none;
+  }
+}
+
+/* Slow, calm full-screen vertical pop-up background */
+@keyframes crackly-ambient-popup {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 38px, 0) scale(0.88);
+  }
+  16% {
+    opacity: var(--popup-opacity, 0.65);
+    transform: translate3d(0, 10px, 0) scale(1);
+  }
+  74% {
+    opacity: var(--popup-opacity, 0.65);
+    transform: translate3d(0, -64px, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, -96px, 0) scale(0.94);
+  }
+}
+
+.crackly-ambient-popup {
+  opacity: 0;
+  animation-name: crackly-ambient-popup;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  animation-iteration-count: infinite;
+  will-change: transform, opacity;
+}
+
+/* Subtle voice bar pulse */
+@keyframes crackly-voice-bar {
+  0%,
+  100% {
+    transform: scaleY(0.28);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.animate-voice-bar {
+  transform-origin: center;
+  animation: crackly-voice-bar 0.85s ease-in-out infinite;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .crackly-ambient-popup,
+  .animate-voice-bar {
+    animation: none;
+    opacity: 0;
   }
 }

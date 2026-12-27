@@ -64,9 +64,12 @@ const DEMO_LESSONS: DemoLesson[] = [
     examFormulaLabel: "Lens Formula",
     examFormulaValue: "1/f = 1/v − 1/u",
     examTakeaway: {
-      hinglish: "Object 2F₁ ke peeche ⇒ Image real, inverted aur diminished (F₂–2F₂).",
-      english: "Object beyond 2F₁ ⇒ Real, inverted & diminished between F₂ and 2F₂.",
-      hindi: "वस्तु 2F₁ से परे ⇒ प्रतिबिंब वास्तविक, उल्टा और छोटा (F₂–2F₂)।",
+      hinglish:
+        "Object 2F₁ ke peeche ⇒ Image real, inverted aur diminished (F₂–2F₂).",
+      english:
+        "Object beyond 2F₁ ⇒ Real, inverted & diminished between F₂ and 2F₂.",
+      hindi:
+        "वस्तु 2F₁ से परे ⇒ प्रतिबिंब वास्तविक, उल्टा और छोटा (F₂–2F₂)।",
     },
     prompt:
       "Draw an accurate ray diagram for a convex lens when the object is placed beyond 2F1, and verify image nature with the lens formula.",
@@ -74,7 +77,7 @@ const DEMO_LESSONS: DemoLesson[] = [
       {
         id: 0,
         tag: "Ray 01",
-        markerBg: "bg-[#FEF08A]",
+        markerBg: "bg-[#FEF08A] text-[#111113]",
         heading: {
           hinglish: "Parallel ray focus F₂ se mudti hai",
           english: "Parallel ray bends cleanly through F₂",
@@ -109,7 +112,7 @@ const DEMO_LESSONS: DemoLesson[] = [
       {
         id: 1,
         tag: "Ray 02",
-        markerBg: "bg-[#DBEAFE]",
+        markerBg: "bg-blue-50 text-blue-900 ring-1 ring-blue-200/80",
         heading: {
           hinglish: "Optical centre O se ray seedhi nikalti hai",
           english: "Ray through optical centre O goes straight",
@@ -144,7 +147,7 @@ const DEMO_LESSONS: DemoLesson[] = [
       {
         id: 2,
         tag: "Result",
-        markerBg: "bg-[#D9F9E6]",
+        markerBg: "bg-emerald-50 text-emerald-900 ring-1 ring-emerald-200/80",
         heading: {
           hinglish: "Real, inverted aur chhoti image banti hai",
           english: "Real, inverted & diminished image forms",
@@ -197,9 +200,12 @@ const DEMO_LESSONS: DemoLesson[] = [
     examFormulaLabel: "Osmolarity",
     examFormulaValue: "300 → 1200 mOsm/L",
     examTakeaway: {
-      hinglish: "Ascending Loop se sirf NaCl bahar; Ascending Vasa Recta se NaCl wapas medulla me.",
-      english: "Ascending Loop pumps NaCl out; Ascending Vasa Recta returns NaCl to medulla.",
-      hindi: "आरोही लूप से NaCl बाहर; आरोही वासा रेक्टा से NaCl वापस मेडुला में लौटता है।",
+      hinglish:
+        "Ascending Loop se sirf NaCl bahar; Ascending Vasa Recta se NaCl wapas medulla me.",
+      english:
+        "Ascending Loop pumps NaCl out; Ascending Vasa Recta returns NaCl to medulla.",
+      hindi:
+        "आरोही लूप से NaCl बाहर; आरोही वासा रेक्टा से NaCl वापस मेडुला में लौटता है।",
     },
     prompt:
       "Explain the Counter-Current Mechanism in Loop of Henle and Vasa Recta with exact osmolarity gradient (300 to 1200 mOsm/L) and clinical loop diuretic twist.",
@@ -207,7 +213,7 @@ const DEMO_LESSONS: DemoLesson[] = [
       {
         id: 0,
         tag: "Gradient",
-        markerBg: "bg-[#FEF08A]",
+        markerBg: "bg-[#FEF08A] text-[#111113]",
         heading: {
           hinglish: "Cortex se deep medulla tak 4× concentration",
           english: "4× osmolarity climb from cortex to medulla",
@@ -242,7 +248,7 @@ const DEMO_LESSONS: DemoLesson[] = [
       {
         id: 1,
         tag: "Multiplier",
-        markerBg: "bg-[#DBEAFE]",
+        markerBg: "bg-blue-50 text-blue-900 ring-1 ring-blue-200/80",
         heading: {
           hinglish: "Loop of Henle: H₂O neeche, NaCl upar",
           english: "Loop of Henle: H₂O down, NaCl up",
@@ -277,7 +283,7 @@ const DEMO_LESSONS: DemoLesson[] = [
       {
         id: 2,
         tag: "Exchanger",
-        markerBg: "bg-[#D9F9E6]",
+        markerBg: "bg-emerald-50 text-emerald-900 ring-1 ring-emerald-200/80",
         heading: {
           hinglish: "Vasa Recta gradient ko wash-out se bachata hai",
           english: "Vasa Recta preserves the medullary gradient",
@@ -330,9 +336,12 @@ const DEMO_LESSONS: DemoLesson[] = [
     examFormulaLabel: "Exact Area",
     examFormulaValue: "8π − 32/3 sq. units",
     examTakeaway: {
-      hinglish: "Diagonals PQ = AB = 8 (90° bisect) ⇒ PAQB square, circle radius r = 4.",
-      english: "Equal perpendicular diagonals PQ = AB = 8 ⇒ square PAQB & radius r = 4.",
-      hindi: "बराबर लंबवत विकर्ण PQ = AB = 8 ⇒ वर्ग PAQB और वृत्त की त्रिज्या r = 4।",
+      hinglish:
+        "Diagonals PQ = AB = 8 (90° bisect) ⇒ PAQB square, circle radius r = 4.",
+      english:
+        "Equal perpendicular diagonals PQ = AB = 8 ⇒ square PAQB & radius r = 4.",
+      hindi:
+        "बराबर लंबवत विकर्ण PQ = AB = 8 ⇒ वर्ग PAQB और वृत्त की त्रिज्या r = 4।",
     },
     prompt:
       "Tangents PA, PB from P(-2,0) to y² = 8x and normals meeting at Q: prove PAQB is a square and find shaded area inside circumcircle but outside parabola.",
@@ -340,7 +349,7 @@ const DEMO_LESSONS: DemoLesson[] = [
       {
         id: 0,
         tag: "Step 01",
-        markerBg: "bg-[#FEF08A]",
+        markerBg: "bg-[#FEF08A] text-[#111113]",
         heading: {
           hinglish: "Latus rectum ends A, B aur tangents",
           english: "Contact points A, B & tangents at P",
@@ -375,7 +384,7 @@ const DEMO_LESSONS: DemoLesson[] = [
       {
         id: 1,
         tag: "Step 02",
-        markerBg: "bg-[#DBEAFE]",
+        markerBg: "bg-blue-50 text-blue-900 ring-1 ring-blue-200/80",
         heading: {
           hinglish: "Square PAQB aur circumcircle (r = 4)",
           english: "Prove PAQB is a square & circle (r = 4)",
@@ -410,7 +419,7 @@ const DEMO_LESSONS: DemoLesson[] = [
       {
         id: 2,
         tag: "Step 03",
-        markerBg: "bg-[#D9F9E6]",
+        markerBg: "bg-emerald-50 text-emerald-900 ring-1 ring-emerald-200/80",
         heading: {
           hinglish: "Semicircle minus parabola = exact area",
           english: "Left semicircle minus parabola region",
@@ -543,7 +552,6 @@ function RichOpticsIllustration({
   activeStep: number;
   cycleKey: number;
 }) {
-  // Exact thin-lens geometry: f=56, O(218,136), u=-146 (x=72), ho=56 (y=80) -> v=90.8 (x=308.8), hi=-34.8 (y=170.8)
   return (
     <svg
       key={`optics-rich-${cycleKey}`}
@@ -559,26 +567,59 @@ function RichOpticsIllustration({
           <stop offset="100%" stopColor="#93C5FD" stopOpacity="0.9" />
         </linearGradient>
         <radialGradient id="objGlow" cx="50%" cy="50%" r="50%">
-          <stop offset="0%" stopColor="#FDE047" stopOpacity="0.55" />
-          <stop offset="100%" stopColor="#FDE047" stopOpacity="0" />
+          <stop offset="0%" stopColor="#FACC15" stopOpacity="0.5" />
+          <stop offset="100%" stopColor="#FACC15" stopOpacity="0" />
         </radialGradient>
         <radialGradient id="imgGlow" cx="50%" cy="50%" r="50%">
-          <stop offset="0%" stopColor="#6EE7B7" stopOpacity="0.48" />
+          <stop offset="0%" stopColor="#6EE7B7" stopOpacity="0.45" />
           <stop offset="100%" stopColor="#6EE7B7" stopOpacity="0" />
         </radialGradient>
-        <marker id="richBlueArr" viewBox="0 0 6 6" refX="5" refY="3" markerWidth="4.5" markerHeight="4.5" orient="auto">
+        <marker
+          id="richBlueArr"
+          viewBox="0 0 6 6"
+          refX="5"
+          refY="3"
+          markerWidth="4.5"
+          markerHeight="4.5"
+          orient="auto"
+        >
           <path d="M 0 0 L 6 3 L 0 6 z" fill="#2563EB" />
         </marker>
-        <marker id="richAmberArr" viewBox="0 0 6 6" refX="5" refY="3" markerWidth="4.5" markerHeight="4.5" orient="auto">
+        <marker
+          id="richAmberArr"
+          viewBox="0 0 6 6"
+          refX="5"
+          refY="3"
+          markerWidth="4.5"
+          markerHeight="4.5"
+          orient="auto"
+        >
           <path d="M 0 0 L 6 3 L 0 6 z" fill="#D97706" />
         </marker>
       </defs>
 
-      {/* Subtle warm optical bench backdrop */}
-      <rect x={14} y={14} width={392} height={236} rx={18} fill="#FFFDF8" stroke="#EAE2D3" strokeWidth={1.2} />
+      {/* Crisp white optical bench card */}
+      <rect
+        x={14}
+        y={14}
+        width={392}
+        height={236}
+        rx={18}
+        fill="#FFFFFF"
+        stroke="#E4E4E7"
+        strokeWidth={1.2}
+      />
 
       {/* Optical axis */}
-      <line x1={28} y1={136} x2={392} y2={136} stroke="#C7BEB0" strokeWidth={1.3} strokeDasharray="5 4" />
+      <line
+        x1={28}
+        y1={136}
+        x2={392}
+        y2={136}
+        stroke="#D4D4D8"
+        strokeWidth={1.3}
+        strokeDasharray="5 4"
+      />
 
       {/* Glass Convex Lens + Specular Shine */}
       <path
@@ -605,13 +646,13 @@ function RichOpticsIllustration({
         { x: 330, label: "2F₂" },
       ].map((m) => (
         <g key={m.label}>
-          <circle cx={m.x} cy={136} r={2.8} fill="#44403C" />
+          <circle cx={m.x} cy={136} r={2.8} fill="#3F3F46" />
           <text
             x={m.x + (m.label === "O" ? 8 : 0)}
             y={152}
             fontSize={10}
             fontWeight={700}
-            fill="#78716C"
+            fill="#71717A"
             textAnchor="middle"
           >
             {m.label}
@@ -619,12 +660,27 @@ function RichOpticsIllustration({
         </g>
       ))}
 
-      {/* Object with warm aura */}
+      {/* Object with golden aura */}
       <circle cx={72} cy={84} r={22} fill="url(#objGlow)" />
-      <line x1={72} y1={136} x2={72} y2={82} stroke="#181715" strokeWidth={3.2} strokeLinecap="round" />
-      <polygon points="72,74 66,85 78,85" fill="#181715" />
-      <rect x={47} y={48} width={50} height={20} rx={10} fill="#FEF08A" />
-      <text x={72} y={61.5} fontSize={9.5} fontWeight={700} fill="#181715" textAnchor="middle">
+      <line
+        x1={72}
+        y1={136}
+        x2={72}
+        y2={82}
+        stroke="#111113"
+        strokeWidth={3.2}
+        strokeLinecap="round"
+      />
+      <polygon points="72,74 66,85 78,85" fill="#111113" />
+      <rect x={47} y={48} width={50} height={20} rx={10} fill="#FACC15" />
+      <text
+        x={72}
+        y={61.5}
+        fontSize={9.5}
+        fontWeight={700}
+        fill="#111113"
+        textAnchor="middle"
+      >
         Object
       </text>
 
@@ -722,14 +778,45 @@ function RichOpticsIllustration({
           transition={{ duration: 0.45 }}
         >
           <circle cx={308.8} cy={160} r={22} fill="url(#imgGlow)" />
-          <line x1={308.8} y1={136} x2={308.8} y2={166} stroke="#059669" strokeWidth={3.2} strokeLinecap="round" />
+          <line
+            x1={308.8}
+            y1={136}
+            x2={308.8}
+            y2={166}
+            stroke="#059669"
+            strokeWidth={3.2}
+            strokeLinecap="round"
+          />
           <polygon points="308.8,173 303.5,163 314.1,163" fill="#059669" />
 
-          <rect x={252} y={184} width={128} height={42} rx={12} fill="#ECFDF5" stroke="#A7F3D0" strokeWidth={1.2} />
-          <text x={316} y={201} fontSize={10} fontWeight={700} fill="#065F46" textAnchor="middle">
+          <rect
+            x={252}
+            y={184}
+            width={128}
+            height={42}
+            rx={12}
+            fill="#ECFDF5"
+            stroke="#A7F3D0"
+            strokeWidth={1.2}
+          />
+          <text
+            x={316}
+            y={201}
+            fontSize={10}
+            fontWeight={700}
+            fill="#065F46"
+            textAnchor="middle"
+          >
             Real &amp; Inverted
           </text>
-          <text x={316} y={216} fontSize={9} fontWeight={600} fill="#047857" textAnchor="middle">
+          <text
+            x={316}
+            y={216}
+            fontSize={9}
+            fontWeight={600}
+            fill="#047857"
+            textAnchor="middle"
+          >
             Diminished (F₂–2F₂)
           </text>
         </motion.g>
@@ -739,7 +826,7 @@ function RichOpticsIllustration({
 }
 
 /* ============================================================================
-   ILLUSTRATION 2: WATERCOLOR NEPHRON & VASA RECTA (Verified Arrows + Pulses)
+   ILLUSTRATION 2: CLEAN NEPHRON & VASA RECTA (Verified Arrows + Pulses)
 ============================================================================ */
 function RichBioIllustration({
   activeStep,
@@ -758,21 +845,46 @@ function RichBioIllustration({
     >
       <defs>
         <linearGradient id="kidneyZones" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#FEFCE8" />
-          <stop offset="48%" stopColor="#FEF3C7" />
-          <stop offset="100%" stopColor="#FDE2CF" />
+          <stop offset="0%" stopColor="#FFFFFF" />
+          <stop offset="52%" stopColor="#FAFAFA" />
+          <stop offset="100%" stopColor="#FEF9C3" />
         </linearGradient>
-        <marker id="bioB" viewBox="0 0 6 6" refX="5" refY="3" markerWidth="4.5" markerHeight="4.5" orient="auto">
+        <marker
+          id="bioB"
+          viewBox="0 0 6 6"
+          refX="5"
+          refY="3"
+          markerWidth="4.5"
+          markerHeight="4.5"
+          orient="auto"
+        >
           <path d="M 0 0 L 6 3 L 0 6 z" fill="#2563EB" />
         </marker>
-        <marker id="bioO" viewBox="0 0 6 6" refX="5" refY="3" markerWidth="4.5" markerHeight="4.5" orient="auto">
+        <marker
+          id="bioO"
+          viewBox="0 0 6 6"
+          refX="5"
+          refY="3"
+          markerWidth="4.5"
+          markerHeight="4.5"
+          orient="auto"
+        >
           <path d="M 0 0 L 6 3 L 0 6 z" fill="#C2410C" />
         </marker>
       </defs>
 
-      {/* Soft watercolor medullary gradient backdrop */}
-      <rect x={14} y={14} width={392} height={236} rx={18} fill="url(#kidneyZones)" stroke="#EAE2D3" strokeWidth={1.2} />
-      <g stroke="#E5D5BE" strokeWidth={1} strokeDasharray="4 4">
+      {/* Clean medullary gradient backdrop */}
+      <rect
+        x={14}
+        y={14}
+        width={392}
+        height={236}
+        rx={18}
+        fill="url(#kidneyZones)"
+        stroke="#E4E4E7"
+        strokeWidth={1.2}
+      />
+      <g stroke="#E4E4E7" strokeWidth={1} strokeDasharray="4 4">
         <line x1={22} y1={84} x2={398} y2={84} />
         <line x1={22} y1={164} x2={398} y2={164} />
       </g>
@@ -784,18 +896,48 @@ function RichBioIllustration({
         { y: 196, label: "Inner Medulla", val: "1200" },
       ].map((z) => (
         <g key={z.label}>
-          <rect x={312} y={z.y - 12} width={84} height={32} rx={10} fill="#FFFDF9" fillOpacity={0.85} />
-          <text x={354} y={z.y + 1} fontSize={8.5} fontWeight={600} fill="#78716C" textAnchor="middle">
+          <rect
+            x={312}
+            y={z.y - 12}
+            width={84}
+            height={32}
+            rx={10}
+            fill="#FFFFFF"
+            stroke="#E4E4E7"
+            strokeWidth={0.8}
+          />
+          <text
+            x={354}
+            y={z.y + 1}
+            fontSize={8.5}
+            fontWeight={600}
+            fill="#71717A"
+            textAnchor="middle"
+          >
             {z.label}
           </text>
-          <text x={354} y={z.y + 14} fontSize={10} fontWeight={800} fill="#181715" textAnchor="middle">
+          <text
+            x={354}
+            y={z.y + 14}
+            fontSize={10}
+            fontWeight={800}
+            fill="#111113"
+            textAnchor="middle"
+          >
             {z.val}
           </text>
         </g>
       ))}
 
       {/* Loop of Henle */}
-      <text x={98} y={33} fontSize={10.5} fontWeight={700} fill="#181715" textAnchor="middle">
+      <text
+        x={98}
+        y={33}
+        fontSize={10.5}
+        fontWeight={700}
+        fill="#111113"
+        textAnchor="middle"
+      >
         Loop of Henle
       </text>
       <motion.path
@@ -804,7 +946,7 @@ function RichBioIllustration({
         stroke="#B45309"
         strokeWidth={22}
         strokeLinecap="round"
-        opacity={0.22}
+        opacity={0.2}
         initial={{ pathLength: 0 }}
         animate={{ pathLength: 1 }}
         transition={{ duration: 0.9 }}
@@ -831,7 +973,7 @@ function RichBioIllustration({
         transition={{ duration: 0.9 }}
       />
 
-      {/* Animated filtrate pulse moving down descending & up ascending */}
+      {/* Animated filtrate pulse */}
       <motion.circle
         r={4}
         fill="#2563EB"
@@ -846,18 +988,50 @@ function RichBioIllustration({
 
       {/* Step 2: Loop Exchange Arrows */}
       {activeStep >= 1 && (
-        <motion.g initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.45 }}>
-          {/* H2O leaving descending */}
-          <line x1={52} y1={116} x2={24} y2={116} stroke="#2563EB" strokeWidth={2.1} markerEnd="url(#bioB)" />
+        <motion.g
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          transition={{ duration: 0.45 }}
+        >
+          <line
+            x1={52}
+            y1={116}
+            x2={24}
+            y2={116}
+            stroke="#2563EB"
+            strokeWidth={2.1}
+            markerEnd="url(#bioB)"
+          />
           <rect x={22} y={96} width={30} height={15} rx={6} fill="#DBEAFE" />
-          <text x={37} y={107} fontSize={8.5} fontWeight={700} fill="#1D4ED8" textAnchor="middle">
+          <text
+            x={37}
+            y={107}
+            fontSize={8.5}
+            fontWeight={700}
+            fill="#1D4ED8"
+            textAnchor="middle"
+          >
             H₂O
           </text>
 
-          {/* NaCl leaving ascending */}
-          <line x1={144} y1={116} x2={174} y2={116} stroke="#C2410C" strokeWidth={2.1} markerEnd="url(#bioO)" />
+          <line
+            x1={144}
+            y1={116}
+            x2={174}
+            y2={116}
+            stroke="#C2410C"
+            strokeWidth={2.1}
+            markerEnd="url(#bioO)"
+          />
           <rect x={144} y={96} width={34} height={15} rx={6} fill="#FFEDD5" />
-          <text x={161} y={107} fontSize={8.5} fontWeight={700} fill="#C2410C" textAnchor="middle">
+          <text
+            x={161}
+            y={107}
+            fontSize={8.5}
+            fontWeight={700}
+            fill="#C2410C"
+            textAnchor="middle"
+          >
             NaCl
           </text>
         </motion.g>
@@ -866,7 +1040,14 @@ function RichBioIllustration({
       {/* Step 3: Vasa Recta with verified NCERT exchange */}
       {activeStep >= 2 && (
         <>
-          <text x={232} y={33} fontSize={10.5} fontWeight={700} fill="#181715" textAnchor="middle">
+          <text
+            x={232}
+            y={33}
+            fontSize={10.5}
+            fontWeight={700}
+            fill="#111113"
+            textAnchor="middle"
+          >
             Vasa Recta
           </text>
           <motion.path
@@ -891,7 +1072,6 @@ function RichBioIllustration({
             transition={{ duration: 0.85 }}
           />
 
-          {/* Blood pulse */}
           <motion.circle
             r={3.5}
             fill="#BE123C"
@@ -904,21 +1084,77 @@ function RichBioIllustration({
             transition={{ duration: 4.2, repeat: Infinity, ease: "linear" }}
           />
 
-          <motion.g initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.35, duration: 0.4 }}>
-            {/* Desc Vasa Recta: NaCl IN, H2O OUT */}
-            <line x1={174} y1={164} x2={195} y2={164} stroke="#C2410C" strokeWidth={1.9} markerEnd="url(#bioO)" />
-            <text x={173} y={157} fontSize={8} fontWeight={700} fill="#C2410C">NaCl</text>
-            <line x1={195} y1={182} x2={174} y2={182} stroke="#2563EB" strokeWidth={1.9} markerEnd="url(#bioB)" />
-            <text x={175} y={194} fontSize={8} fontWeight={700} fill="#1D4ED8">H₂O</text>
+          <motion.g
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={{ delay: 0.35, duration: 0.4 }}
+          >
+            <line
+              x1={174}
+              y1={164}
+              x2={195}
+              y2={164}
+              stroke="#C2410C"
+              strokeWidth={1.9}
+              markerEnd="url(#bioO)"
+            />
+            <text x={173} y={157} fontSize={8} fontWeight={700} fill="#C2410C">
+              NaCl
+            </text>
+            <line
+              x1={195}
+              y1={182}
+              x2={174}
+              y2={182}
+              stroke="#2563EB"
+              strokeWidth={1.9}
+              markerEnd="url(#bioB)"
+            />
+            <text x={175} y={194} fontSize={8} fontWeight={700} fill="#1D4ED8">
+              H₂O
+            </text>
 
-            {/* Asc Vasa Recta: NaCl OUT, H2O IN */}
-            <line x1={270} y1={154} x2={296} y2={154} stroke="#C2410C" strokeWidth={2} markerEnd="url(#bioO)" />
+            <line
+              x1={270}
+              y1={154}
+              x2={296}
+              y2={154}
+              stroke="#C2410C"
+              strokeWidth={2}
+              markerEnd="url(#bioO)"
+            />
             <rect x={270} y={136} width={32} height={14} rx={5} fill="#FFEDD5" />
-            <text x={286} y={146} fontSize={8} fontWeight={700} fill="#C2410C" textAnchor="middle">NaCl</text>
+            <text
+              x={286}
+              y={146}
+              fontSize={8}
+              fontWeight={700}
+              fill="#C2410C"
+              textAnchor="middle"
+            >
+              NaCl
+            </text>
 
-            <line x1={296} y1={176} x2={270} y2={176} stroke="#2563EB" strokeWidth={2} markerEnd="url(#bioB)" />
+            <line
+              x1={296}
+              y1={176}
+              x2={270}
+              y2={176}
+              stroke="#2563EB"
+              strokeWidth={2}
+              markerEnd="url(#bioB)"
+            />
             <rect x={272} y={182} width={28} height={14} rx={5} fill="#DBEAFE" />
-            <text x={286} y={192} fontSize={8} fontWeight={700} fill="#1D4ED8" textAnchor="middle">H₂O</text>
+            <text
+              x={286}
+              y={192}
+              fontSize={8}
+              fontWeight={700}
+              fill="#1D4ED8"
+              textAnchor="middle"
+            >
+              H₂O
+            </text>
           </motion.g>
         </>
       )}
@@ -927,7 +1163,7 @@ function RichBioIllustration({
 }
 
 /* ============================================================================
-   ILLUSTRATION 3: EXACT PARABOLA & CIRCUMCIRCLE (Warm Graph Card + Glow)
+   ILLUSTRATION 3: EXACT PARABOLA & CIRCUMCIRCLE (Crisp White Graph Card)
 ============================================================================ */
 function RichMathsIllustration({
   activeStep,
@@ -936,7 +1172,6 @@ function RichMathsIllustration({
   activeStep: number;
   cycleKey: number;
 }) {
-  // Exact scale: O(0,0)=(168,132), s=22 -> P(-2,0)=(124,132), F(2,0)=(212,132), Q(6,0)=(300,132), A(2,4)=(212,44), B(2,-4)=(212,220)
   return (
     <svg
       key={`maths-rich-${cycleKey}`}
@@ -947,15 +1182,24 @@ function RichMathsIllustration({
     >
       <defs>
         <linearGradient id="shadedAreaGrad" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stopColor="#FDE047" stopOpacity="0.85" />
-          <stop offset="100%" stopColor="#FDBA74" stopOpacity="0.65" />
+          <stop offset="0%" stopColor="#FACC15" stopOpacity="0.82" />
+          <stop offset="100%" stopColor="#FDE047" stopOpacity="0.52" />
         </linearGradient>
       </defs>
 
-      <rect x={14} y={14} width={392} height={236} rx={18} fill="#FFFDF8" stroke="#EAE2D3" strokeWidth={1.2} />
+      <rect
+        x={14}
+        y={14}
+        width={392}
+        height={236}
+        rx={18}
+        fill="#FFFFFF"
+        stroke="#E4E4E7"
+        strokeWidth={1.2}
+      />
 
       {/* Crisp fine graph lines */}
-      <g stroke="#EFEAE0" strokeWidth={0.9}>
+      <g stroke="#F4F4F5" strokeWidth={1}>
         {[80, 124, 168, 212, 256, 300, 344].map((x) => (
           <line key={`mx-${x}`} x1={x} y1={22} x2={x} y2={242} />
         ))}
@@ -965,14 +1209,18 @@ function RichMathsIllustration({
       </g>
 
       {/* Axes */}
-      <g stroke="#B8AFA2" strokeWidth={1.3}>
+      <g stroke="#A1A1AA" strokeWidth={1.3}>
         <line x1={30} y1={132} x2={386} y2={132} />
         <line x1={168} y1={24} x2={168} y2={240} />
       </g>
-      <text x={382} y={124} fontSize={10} fontWeight={700} fill="#78716C">x</text>
-      <text x={175} y={32} fontSize={10} fontWeight={700} fill="#78716C">y</text>
+      <text x={382} y={124} fontSize={10} fontWeight={700} fill="#71717A">
+        x
+      </text>
+      <text x={175} y={32} fontSize={10} fontWeight={700} fill="#71717A">
+        y
+      </text>
 
-      {/* Step 3: Warm Shaded Area */}
+      {/* Step 3: Golden Shaded Area */}
       <motion.path
         d="M 212 44 A 88 88 0 0 0 212 220 Q 124 132 212 44 Z"
         fill="url(#shadedAreaGrad)"
@@ -993,7 +1241,14 @@ function RichMathsIllustration({
         transition={{ duration: 0.9, ease: "easeInOut" }}
       />
       <rect x={232} y={24} width={52} height={18} rx={9} fill="#DBEAFE" />
-      <text x={258} y={36.5} fontSize={9.5} fontWeight={700} fill="#1D4ED8" textAnchor="middle">
+      <text
+        x={258}
+        y={36.5}
+        fontSize={9.5}
+        fontWeight={700}
+        fill="#1D4ED8"
+        textAnchor="middle"
+      >
         y² = 8x
       </text>
 
@@ -1003,7 +1258,7 @@ function RichMathsIllustration({
         y1={132}
         x2={212}
         y2={44}
-        stroke="#181715"
+        stroke="#111113"
         strokeWidth={1.8}
         initial={{ pathLength: 0 }}
         animate={{ pathLength: 1 }}
@@ -1014,7 +1269,7 @@ function RichMathsIllustration({
         y1={132}
         x2={212}
         y2={220}
-        stroke="#181715"
+        stroke="#111113"
         strokeWidth={1.8}
         initial={{ pathLength: 0 }}
         animate={{ pathLength: 1 }}
@@ -1062,7 +1317,7 @@ function RichMathsIllustration({
 
       {/* Key Coordinates */}
       {[
-        { cx: 124, cy: 132, label: "P(−2,0)", dx: -48, dy: -9, fill: "#181715", show: true },
+        { cx: 124, cy: 132, label: "P(−2,0)", dx: -48, dy: -9, fill: "#111113", show: true },
         { cx: 212, cy: 44, label: "A(2,4)", dx: -20, dy: -10, fill: "#2563EB", show: true },
         { cx: 212, cy: 220, label: "B(2,−4)", dx: -20, dy: 16, fill: "#2563EB", show: true },
         { cx: 212, cy: 132, label: "F(2,0)", dx: 7, dy: 14, fill: "#059669", show: activeStep >= 1 },
@@ -1070,9 +1325,26 @@ function RichMathsIllustration({
       ].map(
         (pt) =>
           pt.show && (
-            <motion.g key={pt.label} initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
-              <circle cx={pt.cx} cy={pt.cy} r={4} fill={pt.fill} stroke="#FFFDF8" strokeWidth={1.6} />
-              <text x={pt.cx + pt.dx} y={pt.cy + pt.dy} fontSize={9.5} fontWeight={700} fill="#181715">
+            <motion.g
+              key={pt.label}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+            >
+              <circle
+                cx={pt.cx}
+                cy={pt.cy}
+                r={4}
+                fill={pt.fill}
+                stroke="#FFFFFF"
+                strokeWidth={1.6}
+              />
+              <text
+                x={pt.cx + pt.dx}
+                y={pt.cy + pt.dy}
+                fontSize={9.5}
+                fontWeight={700}
+                fill="#111113"
+              >
                 {pt.label}
               </text>
             </motion.g>
@@ -1082,8 +1354,15 @@ function RichMathsIllustration({
       {/* Step 3 Shaded Area Pill */}
       {activeStep >= 2 && (
         <motion.g initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }}>
-          <rect x={127} y={148} width={76} height={22} rx={11} fill="#181715" />
-          <text x={165} y={162.5} fontSize={9.5} fontWeight={700} fill="#FEF08A" textAnchor="middle">
+          <rect x={127} y={148} width={76} height={22} rx={11} fill="#111113" />
+          <text
+            x={165}
+            y={162.5}
+            fontSize={9.5}
+            fontWeight={700}
+            fill="#FACC15"
+            textAnchor="middle"
+          >
             8π − 32/3
           </text>
         </motion.g>
@@ -1181,7 +1460,9 @@ export function LiveBoardPreview({
       voices.length > 0 ? voices : window.speechSynthesis.getVoices();
     const chosenVoice = pickClearVoice(available, language, teacherId);
 
-    const utter = new SpeechSynthesisUtterance(currentStep.spokenScript[language]);
+    const utter = new SpeechSynthesisUtterance(
+      currentStep.spokenScript[language]
+    );
     if (chosenVoice) {
       utter.voice = chosenVoice;
       utter.lang = chosenVoice.lang;
@@ -1207,18 +1488,18 @@ export function LiveBoardPreview({
         : "Ananya Ma'am";
 
   return (
-    <div className="shadow-notebook mx-auto w-full max-w-[1080px] overflow-hidden rounded-[28px] bg-paper-surface">
-      {/* Clean Minimal Notebook Top Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-paper-line/80 bg-[#FBF7EE] px-4 py-3 sm:px-6">
+    <div className="shadow-notebook mx-auto w-full max-w-[1080px] overflow-hidden rounded-[28px] border border-zinc-200 bg-white">
+      {/* Crisp Minimal Top Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 bg-zinc-50 px-4 py-3 sm:px-6">
         <div className="flex items-center gap-2">
-          <span className="inline-flex h-2 w-2 rounded-full bg-emerald-500" />
-          <span className="text-xs font-semibold text-ink-muted">
+          <span className="inline-flex h-2 w-2 rounded-full bg-[#FACC15] ring-2 ring-[#FEF08A]" />
+          <span className="text-xs font-semibold text-zinc-600">
             {lesson.chapterTag}
           </span>
         </div>
 
         {/* Clean Subject Tabs */}
-        <div className="flex items-center gap-1 rounded-full bg-[#EFE9DC] p-1">
+        <div className="flex items-center gap-1 rounded-full bg-zinc-200/70 p-1">
           {DEMO_LESSONS.map((tab) => {
             const active = tab.id === activeId;
             return (
@@ -1229,8 +1510,8 @@ export function LiveBoardPreview({
                 className={cn(
                   "rounded-full px-3.5 py-1 text-xs font-semibold transition sm:px-4",
                   active
-                    ? "bg-paper-surface text-ink shadow-xs"
-                    : "text-ink-muted hover:text-ink"
+                    ? "bg-white text-ink shadow-xs"
+                    : "text-zinc-600 hover:text-ink"
                 )}
               >
                 {tab.tab[language]}
@@ -1239,7 +1520,7 @@ export function LiveBoardPreview({
           })}
         </div>
 
-        {/* Quiet Open-in-Classroom Pill */}
+        {/* Open-in-Classroom Pill */}
         {onTryTopic && (
           <button
             type="button"
@@ -1247,19 +1528,19 @@ export function LiveBoardPreview({
               stopSpeech();
               onTryTopic(lesson.prompt, lesson.classLevel, lesson.subjectName);
             }}
-            className="hidden items-center gap-1 rounded-full bg-ink px-3.5 py-1.5 text-xs font-semibold text-paper transition hover:bg-ink/90 sm:inline-flex"
+            className="hidden items-center gap-1 rounded-full bg-[#111113] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-zinc-800 sm:inline-flex"
           >
             <span>{copy.openBtn}</span>
-            <ArrowUpRight className="h-3.5 w-3.5" />
+            <ArrowUpRight className="h-3.5 w-3.5 text-[#FACC15]" />
           </button>
         )}
       </div>
 
       {/* Hairline Smooth Progress Bar */}
-      <div className="h-[2px] w-full bg-paper-line/60">
+      <div className="h-[2px] w-full bg-zinc-100">
         <motion.div
           key={`${activeId}-${stepIdx}-${autoPlay}`}
-          className="h-full bg-ink/60"
+          className="h-full bg-[#FACC15]"
           initial={{ width: `${(stepIdx / lesson.steps.length) * 100}%` }}
           animate={{ width: `${((stepIdx + 1) / lesson.steps.length) * 100}%` }}
           transition={{
@@ -1269,12 +1550,11 @@ export function LiveBoardPreview({
         />
       </div>
 
-      {/* OPEN 2-PAGE NOTEBOOK SPREAD (Left: Clean Editorial Notes | Right: Rich Animated Visual) */}
+      {/* 2-COLUMN SPREAD (Left: Crisp Step Notes | Right: Rich Animated Visual) */}
       <div className="grid lg:grid-cols-[0.95fr_1.05fr]">
-        {/* LEFT PAGE: Living Handwritten-Style Editorial Notes */}
-        <div className="flex flex-col justify-between border-b border-paper-line/80 bg-[#FFFDF9] p-5 sm:p-8 lg:border-b-0 lg:border-r">
+        {/* LEFT COLUMN */}
+        <div className="flex flex-col justify-between border-b border-zinc-200 bg-white p-5 sm:p-8 lg:border-b-0 lg:border-r">
           <div>
-            {/* Editorial Serif Lesson Title */}
             <h3 className="font-serif text-[26px] leading-[1.15] tracking-tight text-ink sm:text-[32px]">
               {lesson.titlePrefix[language]}{" "}
               <span className="highlighter-mark italic">
@@ -1282,7 +1562,6 @@ export function LiveBoardPreview({
               </span>
             </h3>
 
-            {/* Clean Step-by-Step Notebook Notes (Zero boxy cards) */}
             <div className="mt-6 space-y-5">
               {lesson.steps.map((step, i) => {
                 const active = i === stepIdx;
@@ -1305,10 +1584,10 @@ export function LiveBoardPreview({
                     <div className="flex items-start gap-3">
                       <span
                         className={cn(
-                          "mt-0.5 inline-flex shrink-0 items-center rounded-md px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-ink transition",
+                          "mt-0.5 inline-flex shrink-0 items-center rounded-md px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider transition",
                           active
                             ? step.markerBg
-                            : "bg-[#F3EEE2] text-ink-muted"
+                            : "bg-zinc-100 text-zinc-500"
                         )}
                       >
                         {step.tag}
@@ -1318,13 +1597,14 @@ export function LiveBoardPreview({
                         <p
                           className={cn(
                             "text-sm font-semibold leading-snug text-ink sm:text-[15px]",
-                            active && "underline decoration-[#FDE047] decoration-[3px] underline-offset-4"
+                            active &&
+                              "underline decoration-[#FACC15] decoration-[3px] underline-offset-4"
                           )}
                         >
                           {step.heading[language]}
                         </p>
 
-                        <p className="mt-1.5 text-xs leading-relaxed text-ink-muted sm:text-[13px]">
+                        <p className="mt-1.5 text-xs leading-relaxed text-zinc-600 sm:text-[13px]">
                           {step.body[language]}
                         </p>
 
@@ -1332,7 +1612,7 @@ export function LiveBoardPreview({
                           <motion.div
                             initial={{ opacity: 0, y: 4 }}
                             animate={{ opacity: 1, y: 0 }}
-                            className="mt-2 inline-block rounded-lg bg-[#FAF5EB] px-2.5 py-1 font-mono text-[11px] font-semibold text-ink ring-1 ring-paper-line"
+                            className="mt-2 inline-block rounded-lg bg-zinc-50 px-2.5 py-1 font-mono text-[11px] font-semibold text-ink ring-1 ring-zinc-200"
                           >
                             {step.formula}
                           </motion.div>
@@ -1345,7 +1625,7 @@ export function LiveBoardPreview({
             </div>
           </div>
 
-          {/* Subtle Step Dots + Play/Pause */}
+          {/* Step Dots + Play/Pause */}
           <div className="mt-6 flex items-center justify-between pt-4">
             <div className="flex items-center gap-1.5">
               {lesson.steps.map((s, i) => (
@@ -1361,8 +1641,8 @@ export function LiveBoardPreview({
                   className={cn(
                     "h-1.5 rounded-full transition-all",
                     i === stepIdx
-                      ? "w-7 bg-ink"
-                      : "w-1.5 bg-ink/20 hover:bg-ink/40"
+                      ? "w-7 bg-[#111113]"
+                      : "w-1.5 bg-zinc-300 hover:bg-zinc-500"
                   )}
                 />
               ))}
@@ -1374,7 +1654,7 @@ export function LiveBoardPreview({
                 stopSpeech();
                 setAutoPlay((prev) => !prev);
               }}
-              className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium text-ink-muted transition hover:bg-[#F5EFE2] hover:text-ink"
+              className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium text-zinc-500 transition hover:bg-zinc-100 hover:text-ink"
             >
               {autoPlay ? (
                 <>
@@ -1391,7 +1671,7 @@ export function LiveBoardPreview({
           </div>
         </div>
 
-        {/* RIGHT PAGE: Rich Animated Visual + Topper's Exam Summary */}
+        {/* RIGHT COLUMN: Visual + Key Formula Strip */}
         <div className="bg-paper-dots flex flex-col justify-between p-5 sm:p-7">
           <AnimatePresence mode="wait">
             <motion.div
@@ -1412,26 +1692,26 @@ export function LiveBoardPreview({
             </motion.div>
           </AnimatePresence>
 
-          {/* Clean Topper's Key Formula Snapshot Strip */}
-          <div className="mt-4 rounded-2xl border border-paper-line bg-paper-surface/95 p-3.5 sm:p-4">
+          {/* Key Formula Snapshot Strip */}
+          <div className="mt-4 rounded-2xl border border-zinc-200 bg-white p-3.5 sm:p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
-                <Sparkles className="h-3.5 w-3.5 text-amber-600" />
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+                <Sparkles className="h-3.5 w-3.5 text-amber-500" />
                 {lesson.examFormulaLabel}
               </span>
-              <span className="rounded-md bg-[#FEF08A]/70 px-2.5 py-0.5 font-mono text-xs font-bold text-ink">
+              <span className="rounded-md bg-[#FEF08A] px-2.5 py-0.5 font-mono text-xs font-bold text-[#111113]">
                 {lesson.examFormulaValue}
               </span>
             </div>
-            <p className="mt-2 text-xs leading-relaxed text-ink-muted">
+            <p className="mt-2 text-xs leading-relaxed text-zinc-600">
               {lesson.examTakeaway[language]}
             </p>
           </div>
         </div>
       </div>
 
-      {/* LIGHT FROSTED VOICE CAPTION BAR (Warm & Calm, No Harsh Black Block) */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-paper-line/80 bg-[#FBF7EE] px-4 py-3 sm:px-6">
+      {/* CRISP VOICE CAPTION BAR */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-zinc-200 bg-zinc-50 px-4 py-3 sm:px-6">
         <div className="flex min-w-0 flex-1 items-center gap-3">
           <TeacherAvatar
             teacherId={teacherId}
@@ -1448,13 +1728,13 @@ export function LiveBoardPreview({
                     stopSpeech();
                     onSwitchTeacher(teacherId === "aarav" ? "ananya" : "aarav");
                   }}
-                  className="rounded-full bg-[#EFE9DC] px-2 py-0.5 text-[10px] font-semibold text-ink-muted transition hover:text-ink"
+                  className="rounded-full bg-zinc-200/80 px-2 py-0.5 text-[10px] font-semibold text-zinc-600 transition hover:text-ink"
                 >
                   {copy.switchTeacher}
                 </button>
               )}
             </div>
-            <p className="truncate text-xs text-ink-muted sm:text-[13px]">
+            <p className="truncate text-xs text-zinc-600 sm:text-[13px]">
               {currentStep.subtitle[language]}
             </p>
           </div>
@@ -1467,8 +1747,8 @@ export function LiveBoardPreview({
             className={cn(
               "inline-flex h-9 items-center gap-1.5 rounded-full px-4 text-xs font-semibold transition",
               isSpeaking
-                ? "bg-[#FEF08A] text-ink ring-1 ring-ink/15"
-                : "bg-paper-surface text-ink ring-1 ring-paper-line hover:ring-ink/30"
+                ? "bg-[#FACC15] text-[#111113] ring-1 ring-amber-400/60"
+                : "bg-white text-ink ring-1 ring-zinc-200 hover:ring-zinc-400"
             )}
           >
             {isSpeaking ? (
@@ -1491,10 +1771,10 @@ export function LiveBoardPreview({
                 stopSpeech();
                 onTryTopic(lesson.prompt, lesson.classLevel, lesson.subjectName);
               }}
-              className="inline-flex h-9 items-center gap-1 rounded-full bg-ink px-3.5 text-xs font-semibold text-paper sm:hidden"
+              className="inline-flex h-9 items-center gap-1 rounded-full bg-[#111113] px-3.5 text-xs font-semibold text-white sm:hidden"
             >
               <span>{copy.openBtn}</span>
-              <ArrowUpRight className="h-3.5 w-3.5" />
+              <ArrowUpRight className="h-3.5 w-3.5 text-[#FACC15]" />
             </button>
           )}
         </div>

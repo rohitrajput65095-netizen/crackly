@@ -8,6 +8,7 @@ import {
   normalizeMathExpression,
   shouldUsePiTicks,
 } from "@/lib/graphEngine";
+import { validateMathSolution } from "@/lib/mathEval";
 import {
   LessonPlanSchema,
   LessonRoadmapSchema,
@@ -178,20 +179,57 @@ function formatReadableError(raw: string): string {
   return trimmed.slice(0, 220);
 }
 
+const VERIFIED_TEXT_MODELS = [
+  "gemini-3.5-flash-lite",
+  "gemini-3.1-flash-lite",
+  "gemini-3.6-flash",
+] as const;
+
 function getTextModelChain(): string[] {
-  const primary = process.env.GEMINI_MODEL?.trim() || "gemini-3.1-flash-lite";
+  const primary = process.env.GEMINI_MODEL?.trim() || "gemini-3.5-flash-lite";
   const extras = (
     process.env.GEMINI_FALLBACK_MODELS?.trim() ||
-    "gemini-3.5-flash-lite,gemini-3.5-flash"
+    "gemini-3.1-flash-lite,gemini-3.6-flash"
   )
     .split(",")
     .map((m) => m.trim())
-    .filter((m) => Boolean(m) && !m.endsWith("-latest"));
-
-  const unique = Array.from(new Set([primary, ...extras])).slice(0, 3);
+    .filter(
+      (m) =>
+        Boolean(m) &&
+        !m.endsWith("-latest") &&
+        !/^gemini-2\.(0|5)/i.test(m) &&
+        !/^gemini-3\.5-flash$/i.test(m)
+    );
+  const validPrimary =
+    /^gemini-2\.(0|5)/i.test(primary) || /^gemini-3\.5-flash$/i.test(primary)
+      ? "gemini-3.5-flash-lite"
+      : primary;
+  const unique = Array.from(
+    new Set([validPrimary, ...extras, ...VERIFIED_TEXT_MODELS])
+  ).slice(0, 3);
   const healthy = unique.filter((m) => !isModelCoolingDown(m));
   const cooling = unique.filter((m) => isModelCoolingDown(m));
   return [...healthy, ...cooling];
+}
+
+function buildCorrectionFeedback(
+  report: ReturnType<typeof validateMathSolution>
+): string {
+  const failedChecks = report.checks
+    .filter((c) => !c.passed)
+    .map((c) => "- " + c.check + ": " + c.detail);
+  const warningLines = report.warnings.map((w) => "- Warning: " + w);
+  return [
+    "INDEPENDENT MATHEMATICAL VALIDATION FAILED ON THE PREVIOUS ATTEMPT.",
+    "You MUST re-derive the solution completely from scratch without guessing:",
+    ...failedChecks,
+    ...warningLines,
+    "STRICT CANONICAL RULES:",
+    "- Maintain ONE single canonical mathematical expression per step; every consecutive equation must be 100% mathematically equivalent.",
+    "- NEVER silently change coefficients, signs, exponents, variables, or trig identities (e.g. (10 cos θ)(8 sin θ) = 80 sin θ cos θ = 40 sin(2θ); NEVER write 40 sin θ cos θ = 20 sin(2θ)).",
+    "- Smartboard equations (mathLatex), written explanation (explanation / beat.text), subtitles (beat.speech), and narration (speech / voiceScript) MUST all use the EXACT same canonical equations and coefficients.",
+    "- Verify 1st and 2nd derivatives directly from the canonical expression (e.g. 80 cos(2θ) and -160 sin(2θ)) and substitute your final answer back into the ORIGINAL problem.",
+  ].join("\n");
 }
 
 function getTtsModelChain(): string[] {
@@ -2305,6 +2343,7 @@ export async function generateLessonStepWithGemini(
 ): Promise<{ step: LessonStep; model: string }> {
   const ai = createAiClient();
   const isProblem = req.mode === "problem";
+  const isMath = isMathsRequest({ subject: req.subject, topic: req.topic });
   const pacing = getPacingConfigForTier(req.pacingTier, isProblem, false);
   const models = getTextModelChain();
 
@@ -2337,6 +2376,11 @@ export async function generateLessonStepWithGemini(
     isProblem
       ? "PROBLEM MODE: Put complete vertical derivation steps in step.mathLatex using \\\\begin{aligned}...\\\\end{aligned} (NO $ or $$) without skipping arithmetic."
       : "CONCEPT MODE: Keep explanation crisp (1-2 sentences) and put high-value memorable points in beats[].",
+    ...(isProblem && isMath
+      ? [
+          "CANONICAL EQUATION & SYNC LOCK (MANDATORY): Maintain ONE canonical mathematical expression per step. Verify consecutive equations are 100% equivalent before returning JSON. NEVER silently change coefficients, signs, exponents, variables, or trig identities (e.g. Area = (10 cos θ)(8 sin θ) = 80 sin θ cos θ = 40 sin(2θ), 1st derivative = 80 cos(2θ), 2nd derivative = -160 sin(2θ); NEVER emit 40 sin θ cos θ = 20 sin(2θ)). Smartboard mathLatex, explanation, beat.text, beat.speech, and voiceScript MUST all use the exact same canonical equations.",
+        ]
+      : []),
     "ACCURACY: Double-check every sign, formula, unit, and NCERT fact. Double-escape EVERY LaTeX backslash in JSON strings.",
     "Return ONLY valid JSON matching this single-step schema:",
     `{
@@ -2421,11 +2465,101 @@ export async function generateLessonStepWithGemini(
         continue;
       }
 
-      const sanitized = sanitizeSingleStep(
+      let sanitized = sanitizeSingleStep(
         validated.data,
         req.stepNumber - 1,
         req.language
       );
+
+      // Step-level canonical math & board-to-narration validation gate (for-loop safe)
+      if (isProblem && isMath) {
+        const collectStepPayload = (s: LessonStep) => {
+          const stepLatex = [
+            s.mathLatex ?? "",
+            ...(s.beats?.map((b) => b.mathLatex ?? "") ?? []),
+          ]
+            .map((m) => m.trim())
+            .filter(Boolean);
+          const stepNarrations = [
+            s.explanation,
+            s.speech,
+            s.voiceScript ?? "",
+            ...(s.beats?.flatMap((b) => [
+              b.text,
+              b.speech,
+              b.voiceScript ?? "",
+            ]) ?? []),
+          ]
+            .map((t) => t.trim())
+            .filter(Boolean);
+          return { stepLatex, stepNarrations };
+        };
+
+        const initial = collectStepPayload(sanitized);
+        const stepReport = validateMathSolution({
+          problemText: req.topic,
+          claimedFinalAnswer: null,
+          stepMathLatex: initial.stepLatex,
+          stepText: [sanitized.boardHeading],
+          stepNarrations: initial.stepNarrations,
+          retried: false,
+        });
+
+        if (stepReport.status === "failed_validation") {
+          console.warn(
+            "[step " + req.stepNumber + "-math-qa] " + model + " failed: " + stepReport.summary + " — retrying once."
+          );
+          const retryRaw = await generateJsonTextFast({
+            ai,
+            model,
+            contents: userPrompt + "\n\n" + buildCorrectionFeedback(stepReport),
+            systemInstruction,
+            temperature: 0.08,
+            maxOutputTokens: 2000,
+            thinkingBudget: 256,
+            timeoutMs: 18_000,
+            label: model + "-step-" + req.stepNumber + "-math-retry",
+          });
+
+          if (!retryRaw) {
+            lastError = new GeminiServiceError("INVALID_AI_OUTPUT", 502, stepReport.summary);
+            continue;
+          }
+
+          const retryParsed = LessonStepSchema.safeParse(
+            safeParseAiJson(retryRaw)
+          );
+          if (!retryParsed.success) {
+            lastError = new GeminiServiceError("INVALID_AI_OUTPUT", 502, stepReport.summary);
+            continue;
+          }
+
+          const retriedStep = sanitizeSingleStep(
+            retryParsed.data,
+            req.stepNumber - 1,
+            req.language
+          );
+          const retriedPayload = collectStepPayload(retriedStep);
+          const retryReport = validateMathSolution({
+            problemText: req.topic,
+            claimedFinalAnswer: null,
+            stepMathLatex: retriedPayload.stepLatex,
+            stepText: [retriedStep.boardHeading],
+            stepNarrations: retriedPayload.stepNarrations,
+            retried: true,
+          });
+
+          if (retryReport.status === "failed_validation") {
+            console.warn(
+              "[step " + req.stepNumber + "-math-qa] " + model + " retry STILL failed: " + retryReport.summary + " — rejecting."
+            );
+            lastError = new GeminiServiceError("INVALID_AI_OUTPUT", 502, retryReport.summary);
+            continue;
+          }
+
+          sanitized = retriedStep;
+        }
+      }
 
       console.log(
         `[step ${req.stepNumber}/${req.totalSteps}] ${model} (${sanitized.beats?.length ?? 0} beats) OK in ${Date.now() - started}ms`
@@ -2469,6 +2603,7 @@ export async function generateLessonWrapupWithGemini(
 ): Promise<{ wrapup: LessonWrapup; model: string }> {
   const ai = createAiClient();
   const isProblem = req.mode === "problem";
+  const isMath = isMathsRequest({ subject: req.subject, topic: req.topic });
   const models = getTextModelChain();
 
   const langRule =
@@ -2513,6 +2648,9 @@ export async function generateLessonWrapupWithGemini(
   const userPrompt = [
     `Topic: "${req.topic}"`,
     `Steps Taught: ${req.stepHeadings.join(" | ") || req.lessonTitle}`,
+    req.stepMathLatex && req.stepMathLatex.length > 0
+      ? "Canonical Board Equations:\n" + req.stepMathLatex.slice(0, 8).join("\n")
+      : "",
     req.finalAnswer ? `Solved Answer Hint: ${req.finalAnswer}` : "",
   ]
     .filter(Boolean)
@@ -2605,8 +2743,79 @@ export async function generateLessonWrapupWithGemini(
         nextTopicSuggestion: cleanOptionalProse(w.nextTopicSuggestion),
       };
 
+      let finalWrapup: LessonWrapup = sanitizedWrapup;
+      if (isProblem && isMath) {
+        const buildWrapupNarrations = (item: LessonWrapup) => [
+          item.verificationNote ?? "",
+          ...item.recapRows.map(
+            (r) => r.concept + " " + r.keyPoint + " " + (r.formulaOrExample ?? "")
+          ),
+        ];
+        let report = validateMathSolution({
+          problemText: req.topic,
+          claimedFinalAnswer: finalWrapup.finalAnswer,
+          stepMathLatex: req.stepMathLatex ?? [],
+          stepText: req.stepHeadings,
+          stepNarrations: buildWrapupNarrations(finalWrapup),
+          retried: false,
+        });
+        if (report.status === "failed_validation") {
+          console.warn("[wrapup-math-qa] " + model + " failed: " + report.summary + " — retrying once.");
+          try {
+            const retryRaw = await generateJsonTextFast({
+              ai,
+              model,
+              contents: userPrompt + "\n\n" + buildCorrectionFeedback(report),
+              systemInstruction,
+              temperature: 0.08,
+              maxOutputTokens: 1900,
+              thinkingBudget: 256,
+              timeoutMs: 18_000,
+              label: model + "-wrapup-retry",
+            });
+            if (retryRaw) {
+              const retryParsed = LessonWrapupSchema.safeParse(safeParseAiJson(retryRaw));
+              if (retryParsed.success) {
+                const rw = retryParsed.data;
+                const retryWrapup: LessonWrapup = {
+                  ...finalWrapup,
+                  finalAnswer: isProblem ? sanitizeFinalAnswer(rw.finalAnswer) : null,
+                  verificationNote: isProblem ? cleanOptionalProse(rw.verificationNote) : null,
+                  recapRows: (rw.recapRows ?? []).map((row) => ({
+                    concept: cleanProseText(row.concept),
+                    keyPoint: cleanProseText(row.keyPoint),
+                    formulaOrExample: cleanOptionalProse(row.formulaOrExample),
+                  })),
+                };
+                report = validateMathSolution({
+                  problemText: req.topic,
+                  claimedFinalAnswer: retryWrapup.finalAnswer,
+                  stepMathLatex: req.stepMathLatex ?? [],
+                  stepText: req.stepHeadings,
+                  stepNarrations: buildWrapupNarrations(retryWrapup),
+                  retried: true,
+                });
+                finalWrapup = retryWrapup;
+              }
+            }
+          } catch (retryErr) {
+            console.warn("[wrapup-math-qa] retry error:", retryErr instanceof Error ? retryErr.message : String(retryErr));
+          }
+        }
+        finalWrapup = {
+          ...finalWrapup,
+          mathVerification: report,
+          verificationNote:
+            report.status === "verified"
+              ? report.summary
+              : report.status === "failed_validation"
+                ? "Automated mathematical check flagged an inconsistency: " + report.summary
+                : finalWrapup.verificationNote || report.summary,
+        };
+      }
+
       console.log(`[wrapup] ${model} OK in ${Date.now() - started}ms`);
-      return { wrapup: sanitizedWrapup, model };
+      return { wrapup: finalWrapup, model };
     } catch (err) {
       const rawMsg = err instanceof Error ? err.message : String(err);
       console.warn(
@@ -2990,9 +3199,9 @@ export async function answerStepDoubtWithGemini(
         contents: userPrompt,
         systemInstruction,
         temperature: 0.25,
-        maxOutputTokens: 500,
+        maxOutputTokens: 600,
         thinkingBudget: 0,
-        timeoutMs: 10_000,
+        timeoutMs: 15_000,
         label: `${model}-doubt`,
       });
 

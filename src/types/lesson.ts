@@ -3,6 +3,40 @@
 export const LessonPacingTierSchema = z.enum(["quick", "standard", "deep"]);
 export type LessonPacingTier = z.infer<typeof LessonPacingTierSchema>;
 
+export const MathVerificationStatusSchema = z.enum([
+  "generated",
+  "validation_pending",
+  "verified",
+  "needs_review",
+  "failed_validation",
+]);
+export type MathVerificationStatus = z.infer<
+  typeof MathVerificationStatusSchema
+>;
+
+export const MathCheckItemSchema = z.object({
+  check: z.string().trim().min(1),
+  passed: z.boolean(),
+  detail: z.string().trim().min(1),
+});
+export type MathCheckItem = z.infer<typeof MathCheckItemSchema>;
+
+export const MathVerificationReportSchema = z.object({
+  status: MathVerificationStatusSchema.default("generated"),
+  summary: z.string().trim().min(1),
+  problemType: z.string().trim().nullish(),
+  claimedAnswer: z.string().trim().nullish(),
+  computedAnswer: z.string().trim().nullish(),
+  numericError: z.number().finite().nullish(),
+  checks: z.array(MathCheckItemSchema).default([]),
+  warnings: z.array(z.string().trim().min(1)).default([]),
+  retried: z.boolean().default(false),
+  verifiedAt: z.number().int().nullish(),
+});
+export type MathVerificationReport = z.infer<
+  typeof MathVerificationReportSchema
+>;
+
 export const TeachRequestSchema = z.object({
   stage: z.enum(["full", "roadmap"]).default("full"),
   topic: z.string().trim().min(2).max(3000),
@@ -237,7 +271,6 @@ export const LessonStepSchema = z.object({
   diagramFocus: z.string().trim().nullish(),
   noteHeading: z.string().trim().min(1),
   noteBullets: z.array(z.string().trim().min(1)).default([]),
-  // Optional so existing saved lessons & demo lessons stay 100% compatible
   beats: z.array(LessonBeatSchema).optional(),
 });
 export type LessonStep = z.infer<typeof LessonStepSchema>;
@@ -272,6 +305,7 @@ export const QuickCheckSchema = z.object({
   options: z.array(z.string().trim().min(1)).min(2),
   answerIndex: z.coerce.number().int().min(0).default(0),
   explanation: z.string().trim().min(1),
+  verificationStatus: MathVerificationStatusSchema.optional(),
 });
 
 export const SyllabusCheckSchema = z.object({
@@ -301,6 +335,7 @@ export const LessonPlanSchema = z.object({
   givenData: z.array(GivenItemSchema).default([]),
   finalAnswer: z.string().trim().nullish(),
   verificationNote: z.string().trim().nullish(),
+  mathVerification: MathVerificationReportSchema.nullish(),
   needsDiagram: z.boolean().default(false),
   diagramTitle: z.string().trim().nullish(),
   diagramSearchQuery: z.string().trim().nullish(),
@@ -312,7 +347,6 @@ export const LessonPlanSchema = z.object({
   examNotes: ExamNotesSchema,
   keyTerms: z.array(KeyTermSchema).default([]),
   quickChecks: z.array(QuickCheckSchema).default([]),
-  // New optional metadata for 2-stage pacing & end-of-lesson recap
   pacingTier: LessonPacingTierSchema.nullish(),
   estimatedMinutes: z.coerce.number().min(1).max(12).nullish(),
   recapRows: z.array(RecapRowSchema).optional(),
@@ -392,6 +426,7 @@ export const TeachWrapupRequestSchema = z.object({
   language: z.enum(["hinglish", "english", "hindi"]).default("hinglish"),
   examMode: z.enum(["board", "competitive"]).default("board"),
   stepHeadings: z.array(z.string().trim().min(1)).default([]),
+  stepMathLatex: z.array(z.string().trim()).default([]),
   finalAnswer: z.string().trim().nullish(),
 });
 export type TeachWrapupRequest = z.infer<typeof TeachWrapupRequestSchema>;
@@ -399,6 +434,7 @@ export type TeachWrapupRequest = z.infer<typeof TeachWrapupRequestSchema>;
 export const LessonWrapupSchema = z.object({
   finalAnswer: z.string().trim().nullish(),
   verificationNote: z.string().trim().nullish(),
+  mathVerification: MathVerificationReportSchema.nullish(),
   workedExample: WorkedExampleSchema.nullish(),
   examNotes: ExamNotesSchema,
   keyTerms: z.array(KeyTermSchema).default([]),
@@ -437,15 +473,33 @@ export type TeachApiResponse =
   | { ok: false; error: TeachApiErrorCode; message: string };
 
 export type TeachRoadmapApiResponse =
-  | { ok: true; source: "gemini"; stage: "roadmap"; model: string; roadmap: LessonRoadmap }
+  | {
+      ok: true;
+      source: "gemini";
+      stage: "roadmap";
+      model: string;
+      roadmap: LessonRoadmap;
+    }
   | { ok: false; error: TeachApiErrorCode; message: string };
 
 export type TeachStepApiResponse =
-  | { ok: true; source: "gemini"; stage: "step"; model: string; step: LessonStep }
+  | {
+      ok: true;
+      source: "gemini";
+      stage: "step";
+      model: string;
+      step: LessonStep;
+    }
   | { ok: false; error: TeachApiErrorCode; message: string };
 
 export type TeachWrapupApiResponse =
-  | { ok: true; source: "gemini"; stage: "wrapup"; model: string; wrapup: LessonWrapup }
+  | {
+      ok: true;
+      source: "gemini";
+      stage: "wrapup";
+      model: string;
+      wrapup: LessonWrapup;
+    }
   | { ok: false; error: TeachApiErrorCode; message: string };
 
 export type DiagramApiResponse =

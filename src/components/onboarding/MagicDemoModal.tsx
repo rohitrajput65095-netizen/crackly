@@ -660,10 +660,8 @@ export function MagicDemoModal({
                             </h4>
                           </div>
                           <ExamPriorityBadge
-                            tag={inferStepPriorityTag(step, plan)}
-                            classLevel={plan.classLevel}
-                            subject={plan.subject}
-                          />
+                            tag={inferStepPriorityTag(step)}
+                            />
                         </div>
 
                         <p className="mt-2 text-xs leading-relaxed text-ink/90">

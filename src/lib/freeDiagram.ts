@@ -54,7 +54,7 @@ const REJECT_FILE_RE =
   /\b(micrograph|histology|ultrasound|sonography|echocardiogram|angiogram|mri|ct[_\s-]?scan|x-?ray|endoscopy|laparoscop|surgery|cadaver|specimen|dissection|autopsy|biopsy|photo|photograph|portrait|statue|painting|book[_\s-]?cover|logo|icon|flag|map|commons-logo|wiki|ambox|edit-clear|question[_\s_-]?book|padlock|symbol|speaker|loudspeaker|sound|audio|play[_\s_-]?button|blank|unlabel(?:led|ed)|no[_\s_-]?labels?|nolabels?|mute|empty|quiz|numbered[_\s_-]?only|superficial|surface[_\s_-]?anatomy|3d[_\s_-]?render)\b/i;
 
 const FLAT_SCHEMATIC_RE =
-  /\b(diagram|schematic|scheme|cross[_\s-]?section|sectional|internal|circulation|pathway|cycle|stages|labelled|labeled|vector|simple|simplified|structure|anatomy)\b/i;
+  /\b(diagram|schematic|scheme|cross[_\s-]?section|sectional|internal|circulation|pathway|cycle|stages|labelled|labeled|vector|simple|simplified|structure|anatomy|graph|plot|curve)\b/i;
 
 const STOP_WORDS = new Set([
   "the",
@@ -148,6 +148,45 @@ const GENERIC_WORDS = new Set([
   "cell",
   "cells",
 ]);
+
+const GENERIC_DIAGRAM_WORDS = new Set([
+  "law",
+  "effect",
+  "circuit",
+  "resistor",
+  "cell",
+  "wave",
+  "force",
+  "field",
+  "energy",
+  "graph",
+  "curve",
+  "plot",
+  "diagram",
+  "system",
+  "cycle",
+  "process",
+  "structure",
+  "reaction",
+  "model",
+  "theory",
+  "principle",
+  "characteristic",
+  "characteristics",
+  "current",
+  "voltage",
+]);
+
+const OPPOSITE_DIAGRAM_PAIRS: Array<[RegExp, RegExp]> = [
+  [/\bseries\b/i, /\bparallel\b/i],
+  [/\bconvex\b/i, /\bconcave\b/i],
+  [/\bmitosis\b/i, /\bmeiosis\b/i],
+  [/\bplant\b/i, /\banimal\b/i],
+  [/\bmale\b/i, /\bfemale\b/i],
+  [/\bnpn\b/i, /\bpnp\b/i],
+  [/\bendothermic\b/i, /\bexothermic\b/i],
+  [/\bforward\b/i, /\breverse\b/i],
+];
 
 async function fetchWithTimeout(
   url: string,
@@ -253,10 +292,56 @@ function scoreCandidate(
   }
 
   const lowerTitle = cleanTitle.toLowerCase();
+  const normalizedTitle = lowerTitle.replace(/[_-]+/g, " ");
+  const requestedText = [...primaryCore, ...labelCore].join(" ");
+
+  // Opposite-concept guard: never serve concave for convex, parallel for series, etc.
+  for (const [a, b] of OPPOSITE_DIAGRAM_PAIRS) {
+    const reqA = a.test(requestedText);
+    const reqB = b.test(requestedText);
+    const titleA = a.test(normalizedTitle);
+    const titleB = b.test(normalizedTitle);
+    if (reqA && !reqB && titleB && !titleA) return null;
+    if (reqB && !reqA && titleA && !titleB) return null;
+  }
+
+  // Graph vs Circuit schematic guard (prevents V-I Graph from showing Resistors in Series)
+  const wantsGraph = primaryCore.some((w) =>
+    /^(graph|plot|curve|characteristic|characteristics|slope|spectrum|iv|vi)$/.test(
+      w
+    )
+  );
+  const titleIsGraph =
+    /(graph|plot|curve|characteristic|v[-_ ]?i|i[-_ ]?v|ohmic|linear|spectrum)/i.test(
+      lowerTitle
+    );
+  const titleIsCircuitSchematic =
+    /(series|parallel|breadboard|wheatstone|multimeter|wiring|schematic|circuit)/i.test(
+      lowerTitle
+    );
+  if (wantsGraph && titleIsCircuitSchematic && !titleIsGraph) return null;
+  if (
+    /\bseries\b/i.test(normalizedTitle) &&
+    !/\bseries\b/i.test(requestedText)
+  ) {
+    return null;
+  }
+  if (
+    /\bparallel\b/i.test(normalizedTitle) &&
+    !/\bparallel\b/i.test(requestedText)
+  ) {
+    return null;
+  }
 
   let primaryMatches = 0;
+  let specificPrimaryMatches = 0;
   for (const kw of primaryCore) {
-    if (wordMatchesTitle(lowerTitle, kw)) primaryMatches += 1;
+    if (wordMatchesTitle(lowerTitle, kw)) {
+      primaryMatches += 1;
+      if (!GENERIC_DIAGRAM_WORDS.has(kw.toLowerCase())) {
+        specificPrimaryMatches += 1;
+      }
+    }
   }
 
   let labelMatches = 0;
@@ -264,15 +349,25 @@ function scoreCandidate(
     if (wordMatchesTitle(lowerTitle, kw)) labelMatches += 1;
   }
 
-  // Subject lock: prevents Heart->Ear mismatches while allowing label-rich diagrams
-  if (primaryMatches === 0 && labelMatches < 2) return null;
+  // Hard subject lock: must match at least 1 primary keyword
+  if (primaryCore.length > 0 && primaryMatches === 0) return null;
+  // If only 1 generic word matched (e.g. "resistor" or "law"), require corroboration
+  if (
+    primaryMatches === 1 &&
+    specificPrimaryMatches === 0 &&
+    labelMatches === 0
+  ) {
+    return null;
+  }
 
   let score = 0;
 
   if (source === "wikipedia") score += 24;
 
   score += Math.min(primaryMatches, 4) * 24;
+  score += Math.min(specificPrimaryMatches, 3) * 12;
   score += Math.min(labelMatches, 3) * 10;
+  if (wantsGraph && titleIsGraph) score += 24;
 
   // Prefer SVG > PNG > JPG (never drop valid PNG/JPG to negative!)
   if (mime === "image/svg+xml") score += 32;
@@ -283,7 +378,10 @@ function scoreCandidate(
   if (FLAT_SCHEMATIC_RE.test(cleanTitle)) score += 20;
 
   // Light tie-breaker preference for flat diagrams over shaded medical renders
-  if (/\b(openstax|blausen|cnxs)\b/i.test(cleanTitle) && mime !== "image/svg+xml") {
+  if (
+    /\b(openstax|blausen|cnxs)\b/i.test(cleanTitle) &&
+    mime !== "image/svg+xml"
+  ) {
     score -= 8;
   }
 
@@ -397,9 +495,7 @@ async function searchEnglishWikipediaDiagrams(
 
       const lower = clean.toLowerCase();
       const hitsPrimary = primaryCore.some((kw) => wordMatchesTitle(lower, kw));
-      const hitsLabels =
-        labelCore.filter((kw) => wordMatchesTitle(lower, kw)).length >= 2;
-      if (!hitsPrimary && !hitsLabels) continue;
+      if (!hitsPrimary) continue;
 
       candidateFiles.push(fullTitle);
     }
@@ -458,7 +554,7 @@ async function searchCommonsDiagrams(
         const scored = scoreCandidate(page, primaryCore, labelCore, "commons");
         if (scored) allResults.push(scored);
       }
-      if (allResults.filter((r) => r.score >= 80).length >= 2) break;
+      if (allResults.filter((r) => r.score >= 95).length >= 2) break;
     } catch {
       // ignore individual search failure
     }
@@ -468,6 +564,7 @@ async function searchCommonsDiagrams(
 }
 
 function buildQueries(input: {
+  subject: string;
   diagramTitle?: string | null;
   diagramSearchQuery?: string | null;
   primaryCore: string[];
@@ -498,13 +595,16 @@ function buildQueries(input: {
     )
   );
 
+  const isBio = /bio|science/i.test(input.subject);
   const coreStr = cleanSearch || input.primaryCore.slice(0, 3).join(" ");
   const commonsQueries = Array.from(
     new Set(
       [
         `${coreStr} diagram svg`,
         `${coreStr} diagram en`,
-        `${input.primaryCore.slice(0, 2).join(" ")} anatomy diagram`,
+        isBio
+          ? `${input.primaryCore.slice(0, 2).join(" ")} anatomy diagram`
+          : `${input.primaryCore.slice(0, 2).join(" ")} schematic diagram`,
         `${input.primaryCore.slice(0, 2).join(" ")} ${input.labelCore.slice(0, 2).join(" ")}`.trim(),
       ].filter((q) => q.length >= 4)
     )
@@ -524,6 +624,7 @@ export async function fetchFreeTextbookDiagram(input: {
 }): Promise<{ model: string; mimeType: string; imageDataUrl: string } | null> {
   const { primaryCore, labelCore } = extractCoreKeywords(input);
   const { wikiQueries, commonsQueries } = buildQueries({
+    subject: input.subject,
     diagramTitle: input.diagramTitle,
     diagramSearchQuery: input.diagramSearchQuery,
     primaryCore,
@@ -544,20 +645,20 @@ export async function fetchFreeTextbookDiagram(input: {
   }
 
   const ranked = Array.from(byTitle.values())
-    .filter((c) => c.score >= 28)
+    .filter((c) => c.score >= 56)
     .sort((a, b) => b.score - a.score);
 
   if (ranked.length === 0) {
     console.log(
-      `[diagram-free] No verified diagram found for "${input.diagramSearchQuery || input.diagramTitle || input.topic}"`
+      `[diagram-free] No high-confidence diagram found for "${input.diagramSearchQuery || input.diagramTitle || input.topic}"`
     );
     return null;
   }
 
   const topScore = ranked[0].score;
   const strongPool = ranked
-    .filter((c) => c.score >= Math.max(28, topScore - 34))
-    .slice(0, 6);
+    .filter((c) => c.score >= Math.max(56, topScore - 10))
+    .slice(0, 2);
 
   const cycleKey = (
     input.diagramSearchQuery ||

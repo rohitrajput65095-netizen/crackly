@@ -1,11 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import type { User } from "@supabase/supabase-js";
 import { AnimatePresence, motion } from "framer-motion";
 import InstallAppButton from "../InstallAppButton";
 import {
+  ArrowDown,
   ArrowLeft,
   ArrowRight,
   CalendarClock,
@@ -13,6 +13,7 @@ import {
   Check,
   Menu,
   Mic,
+  Sparkles,
   Square,
   X,
 } from "lucide-react";
@@ -20,11 +21,8 @@ import { AuthButton } from "@/components/auth/AuthButton";
 import { TeacherAvatar } from "@/components/avatar/TeacherAvatar";
 import { CracklyLogo } from "@/components/branding/CracklyLogo";
 import { TimetableModal } from "@/components/classroom/TimetableModal";
-import {
-  LandingSections,
-  type BillingCycle,
-  type PlanId,
-} from "@/components/landing/LandingSections";
+import { AmbientTopicPopups } from "@/components/landing/AmbientTopicPopups";
+import { LandingSections } from "@/components/landing/LandingSections";
 import { LiveBoardPreview } from "@/components/landing/LiveBoardPreview";
 import {
   PhotoScanModal,
@@ -46,19 +44,24 @@ import type {
 interface LocalizedCopy {
   navFeatures: string;
   navSubjects: string;
-  navPricing: string;
   navFaq: string;
   timetableBtn: string;
   heroBadge: string;
   heroLine1: string;
   heroHighlight: string;
   heroSub: string;
+  heroInputPlaceholder: string;
+  heroAskBtn: string;
   ctaStart: string;
   ctaScan: string;
   micLabel: string;
   listeningLabel: string;
   voiceNoMatch: string;
   trustLine: string;
+  scrollDemoLabel: string;
+  demoEyebrow: string;
+  demoHeadingPre: string;
+  demoHeadingEm: string;
   bandChip: Record<ClassBandId, string>;
   back: string;
   stepClass: string;
@@ -75,15 +78,12 @@ interface LocalizedCopy {
   notPicked: string;
   startBtn: string;
   scanShort: string;
-  freeActiveToast: string;
-  paidPlanToast: (planName: string, priceLabel: string) => string;
 }
 
 const COPY_BY_LANG: Record<LanguageMode, LocalizedCopy> = {
   hinglish: {
     navFeatures: "Features",
     navSubjects: "Subjects",
-    navPricing: "Pricing",
     navFaq: "FAQ",
     timetableBtn: "Timetable",
     heroBadge: "Class 1–12 • CBSE, ICSE & State Boards",
@@ -91,12 +91,18 @@ const COPY_BY_LANG: Record<LanguageMode, LocalizedCopy> = {
     heroHighlight: "seedha textbook style me.",
     heroSub:
       "Aarav Sir aur Ananya Ma'am har topic ko live diagram, clear voice aur topper-style notes ke saath step-by-step samjhate hain.",
-    ctaStart: "Start Free Lesson",
-    ctaScan: "Scan Book Photo",
+    heroInputPlaceholder: "Koi bhi chapter ya sawal likho (e.g. Convex lens ray diagram)...",
+    heroAskBtn: "Start Lesson",
+    ctaStart: "Browse Subjects",
+    ctaScan: "Scan Photo",
     micLabel: "Bolkar topic batao",
     listeningLabel: "Sun raha hoon...",
     voiceNoMatch: "Class ya topic clear nahi mila — dobara bolo.",
-    trustLine: "Free starter • Koi credit card nahi • Hinglish, English & हिंदी",
+    trustLine: "100% Free • Live voice & diagrams • Hinglish, English & हिंदी",
+    scrollDemoLabel: "Live interactive classroom dekho",
+    demoEyebrow: "Live Classroom Preview",
+    demoHeadingPre: "Dekho kaise",
+    demoHeadingEm: "step-by-step draw hota hai.",
     bandChip: {
       "class-1-5": "Primary",
       "class-6-10": "Middle & High",
@@ -118,15 +124,10 @@ const COPY_BY_LANG: Record<LanguageMode, LocalizedCopy> = {
     notPicked: "Select nahi",
     startBtn: "Classroom Shuru Karo",
     scanShort: "Scan",
-    freeActiveToast:
-      "Free plan ready hai! Neeche apni class ya koi bhi doubt chuno.",
-    paidPlanToast: (planName, priceLabel) =>
-      `${planName} (${priceLabel}) selected — UPI checkout jald live hoga. Abhi beta me free padho!`,
   },
   english: {
     navFeatures: "Features",
     navSubjects: "Subjects",
-    navPricing: "Pricing",
     navFaq: "FAQ",
     timetableBtn: "Timetable",
     heroBadge: "Class 1–12 • CBSE, ICSE & State Boards",
@@ -134,12 +135,18 @@ const COPY_BY_LANG: Record<LanguageMode, LocalizedCopy> = {
     heroHighlight: "like a teacher beside you.",
     heroSub:
       "Aarav Sir and Ananya Ma'am draw live textbook diagrams, explain step-by-step in clear voice, and turn every chapter into crisp revision notes.",
-    ctaStart: "Start Free Lesson",
-    ctaScan: "Scan Book Photo",
+    heroInputPlaceholder: "Ask any chapter or question (e.g. Convex lens beyond 2F₁)...",
+    heroAskBtn: "Start Lesson",
+    ctaStart: "Browse Subjects",
+    ctaScan: "Scan Photo",
     micLabel: "Speak a topic or question",
     listeningLabel: "Listening...",
     voiceNoMatch: "Didn't catch a class or topic — try again.",
-    trustLine: "Free starter • No credit card • Hinglish, English & Hindi",
+    trustLine: "Free access • Live voice & diagrams • Hinglish, English & Hindi",
+    scrollDemoLabel: "Scroll to watch the live classroom",
+    demoEyebrow: "Live Classroom Preview",
+    demoHeadingPre: "See a lesson",
+    demoHeadingEm: "come alive step by step.",
     bandChip: {
       "class-1-5": "Primary",
       "class-6-10": "Middle & High",
@@ -161,14 +168,10 @@ const COPY_BY_LANG: Record<LanguageMode, LocalizedCopy> = {
     notPicked: "Not selected",
     startBtn: "Enter Classroom",
     scanShort: "Scan",
-    freeActiveToast: "Free plan is ready! Pick a class or question below.",
-    paidPlanToast: (planName, priceLabel) =>
-      `${planName} (${priceLabel}) selected — UPI checkout launches soon. Enjoy free beta access now!`,
   },
   hindi: {
     navFeatures: "फीचर्स",
     navSubjects: "विषय",
-    navPricing: "प्राइसिंग",
     navFaq: "सवाल-जवाब",
     timetableBtn: "टाइमटेबल",
     heroBadge: "कक्षा 1–12 • CBSE, ICSE और राज्य बोर्ड",
@@ -176,12 +179,18 @@ const COPY_BY_LANG: Record<LanguageMode, LocalizedCopy> = {
     heroHighlight: "बिल्कुल असली टीचर की तरह।",
     heroSub:
       "आरव सर और अनन्या मैम लाइव डायग्राम, साफ आवाज़ और टॉपर-स्टाइल नोट्स के साथ हर अध्याय को आसान बनाते हैं।",
-    ctaStart: "फ्री लेसन शुरू करें",
-    ctaScan: "फोटो स्कैन करें",
+    heroInputPlaceholder: "कोई भी अध्याय या सवाल लिखें (जैसे उत्तल लेंस किरण आरेख)...",
+    heroAskBtn: "लेसन शुरू करें",
+    ctaStart: "विषय चुनें",
+    ctaScan: "फोटो स्कैन",
     micLabel: "बोलकर सवाल पूछें",
     listeningLabel: "सुन रहा हूँ...",
     voiceNoMatch: "कक्षा या टॉपिक समझ नहीं आया — फिर बोलें।",
-    trustLine: "फ्री शुरुआत • बिना कार्ड के • हिंदी, Hinglish और English",
+    trustLine: "फ्री एक्सेस • लाइव आवाज़ व डायग्राम • हिंदी, Hinglish और English",
+    scrollDemoLabel: "लाइव क्लासरूम देखने के लिए स्क्रॉल करें",
+    demoEyebrow: "लाइव क्लासरूम झलक",
+    demoHeadingPre: "देखें हर कॉन्सेप्ट",
+    demoHeadingEm: "स्टेप-बाय-स्टेप कैसे बनता है।",
     bandChip: {
       "class-1-5": "प्राइमरी",
       "class-6-10": "मिडिल व हाई स्कूल",
@@ -203,11 +212,32 @@ const COPY_BY_LANG: Record<LanguageMode, LocalizedCopy> = {
     notPicked: "चुनना बाकी",
     startBtn: "क्लासरूम शुरू करें",
     scanShort: "स्कैन",
-    freeActiveToast: "फ्री प्लान तैयार है! नीचे अपनी कक्षा या सवाल चुनें।",
-    paidPlanToast: (planName, priceLabel) =>
-      `${planName} (${priceLabel}) चुना गया — UPI भुगतान जल्द शुरू होगा। अभी बीटा में फ्री पढ़ें!`,
   },
 };
+
+const HERO_QUICK_PROMPTS = [
+  {
+    label: "Convex Lens Ray Diagram",
+    cls: 10,
+    subject: "Physics",
+    prompt:
+      "Draw an accurate ray diagram for a convex lens when the object is placed beyond 2F1, and explain image nature step by step.",
+  },
+  {
+    label: "Parabola y² = 8x Area",
+    cls: 12,
+    subject: "Mathematics",
+    prompt:
+      "Tangents PA, PB from P(-2,0) to y² = 8x and normals meeting at Q: prove PAQB is a square and find shaded area inside circumcircle but outside parabola.",
+  },
+  {
+    label: "Loop of Henle (NEET)",
+    cls: 11,
+    subject: "Biology",
+    prompt:
+      "Explain the Counter-Current Mechanism in Loop of Henle and Vasa Recta with exact osmolarity gradient (300 to 1200 mOsm/L).",
+  },
+];
 
 function getTeacherLabel(id: TeacherId, language: LanguageMode): string {
   if (language === "hindi") {
@@ -234,7 +264,6 @@ const LANGUAGE_OPTIONS: { id: LanguageMode; label: string }[] = [
 
 export function OpeningExperience() {
   const router = useRouter();
-  const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [showDetails, setShowDetails] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [showStickyMobileBar, setShowStickyMobileBar] = useState(false);
@@ -246,6 +275,7 @@ export function OpeningExperience() {
   });
   const [infoToast, setInfoToast] = useState<string | null>(null);
   const [liveVoiceText, setLiveVoiceText] = useState("");
+  const [heroPrompt, setHeroPrompt] = useState("");
 
   const {
     classBand,
@@ -279,7 +309,7 @@ export function OpeningExperience() {
 
   useEffect(() => {
     const onScroll = () => {
-      setShowStickyMobileBar(window.scrollY > 460);
+      setShowStickyMobileBar(window.scrollY > 560);
     };
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => window.removeEventListener("scroll", onScroll);
@@ -291,16 +321,20 @@ export function OpeningExperience() {
     }
   }, []);
 
-  const scrollToSubjects = useCallback(() => {
+  const scrollToSection = useCallback((id: string) => {
     setMobileMenuOpen(false);
     setShowDetails(false);
     window.requestAnimationFrame(() => {
-      const el = document.getElementById("subjects");
+      const el = document.getElementById(id);
       if (el) {
         el.scrollIntoView({ behavior: "smooth", block: "start" });
       }
     });
   }, []);
+
+  const scrollToSubjects = useCallback(() => {
+    scrollToSection("subjects");
+  }, [scrollToSection]);
 
   const launchTopicInClassroom = useCallback(
     (topic: string, overrideClass?: number, overrideSubject?: string) => {
@@ -352,6 +386,16 @@ export function OpeningExperience() {
       stopAnySpeech,
     ]
   );
+
+  const handleHeroSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    const clean = heroPrompt.trim();
+    if (!clean) {
+      scrollToSubjects();
+      return;
+    }
+    launchTopicInClassroom(clean);
+  };
 
   const handleVoiceCommandFinal = useCallback(
     (transcript: string) => {
@@ -467,32 +511,6 @@ export function OpeningExperience() {
     );
   };
 
-  const handleSelectPlan = (planId: PlanId, billing: BillingCycle) => {
-    if (planId === "free") {
-      setInfoToast(copy.freeActiveToast);
-      scrollToSubjects();
-      return;
-    }
-
-    const planLabel = planId === "pro" ? "Pro" : "Max";
-    const monthlyRate =
-      planId === "pro"
-        ? billing === "yearly"
-          ? 159
-          : 199
-        : billing === "yearly"
-          ? 319
-          : 399;
-    const priceLabel = `₹${monthlyRate}/mo`;
-
-    if (!currentUser) {
-      router.push(`/signup?plan=${planId}&billing=${billing}`);
-      return;
-    }
-
-    setInfoToast(copy.paidPlanToast(planLabel, priceLabel));
-  };
-
   const canStart =
     Boolean(selectedClass) &&
     Boolean(selectedSubject) &&
@@ -504,20 +522,19 @@ export function OpeningExperience() {
       : activeBand?.defaultSubjects ?? [];
 
   const navLinks = [
+    { href: "#live-demo", label: "Live Board" },
     { href: "#features", label: copy.navFeatures },
     { href: "#subjects", label: copy.navSubjects },
-    { href: "#pricing", label: copy.navPricing },
     { href: "#faq", label: copy.navFaq },
   ];
 
   return (
-    <div className="flex min-h-dvh w-full flex-col text-ink">
+    <div className="relative flex min-h-dvh w-full flex-col text-ink">
       {/* ================================================================
-          FLOATING CENTERED FROSTED PILL NAVBAR
+          FLOATING CRISP GLASS NAVBAR
       ================================================================ */}
       <header className="sticky top-3 z-40 mx-auto w-full max-w-[1080px] px-3 sm:top-4 sm:px-6">
-        <div className="shadow-soft flex h-13 items-center justify-between gap-2 rounded-full border border-paper-line/90 bg-paper-surface/88 px-3.5 backdrop-blur-md sm:h-14 sm:px-5">
-          {/* Left: Logo */}
+        <div className="shadow-soft flex h-13 items-center justify-between gap-2 rounded-full border border-zinc-200/90 bg-white/92 px-3.5 backdrop-blur-md sm:h-14 sm:px-5">
           <button
             type="button"
             onClick={handleBackToHome}
@@ -527,7 +544,6 @@ export function OpeningExperience() {
             <CracklyLogo size="sm" animate={false} />
           </button>
 
-          {/* Center: Clean Anchor Links */}
           {!showDetails && (
             <nav
               aria-label="Primary navigation"
@@ -537,7 +553,7 @@ export function OpeningExperience() {
                 <a
                   key={item.href}
                   href={item.href}
-                  className="text-xs font-medium text-ink-muted transition hover:text-ink"
+                  className="text-xs font-medium text-zinc-600 transition hover:text-ink"
                 >
                   {item.label}
                 </a>
@@ -545,7 +561,6 @@ export function OpeningExperience() {
             </nav>
           )}
 
-          {/* Right: Desktop Controls */}
           <div className="hidden items-center gap-2 md:flex">
             <button
               type="button"
@@ -554,12 +569,12 @@ export function OpeningExperience() {
                 voice.stop();
                 setTimetableOpen(true);
               }}
-              className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-paper-line bg-paper px-3 text-xs font-medium text-ink transition hover:border-ink/25"
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-zinc-200 bg-white px-3 text-xs font-medium text-ink transition hover:border-zinc-400"
             >
-              <CalendarClock className="h-3.5 w-3.5 text-accent" />
+              <CalendarClock className="h-3.5 w-3.5 text-amber-500" />
               <span>{copy.timetableBtn}</span>
               {timetableProgress.total > 0 && (
-                <span className="rounded-full bg-[#FEF08A] px-1.5 py-0.5 text-[10px] font-bold text-ink">
+                <span className="rounded-full bg-[#FACC15] px-1.5 py-0.5 text-[10px] font-bold text-ink">
                   {timetableProgress.done}/{timetableProgress.total}
                 </span>
               )}
@@ -567,7 +582,7 @@ export function OpeningExperience() {
 
             <InstallAppButton />
 
-            <div className="flex shrink-0 items-center rounded-full bg-[#F1EBE0] p-0.5">
+            <div className="flex shrink-0 items-center rounded-full bg-zinc-100 p-0.5">
               {LANGUAGE_OPTIONS.map((lang) => {
                 const active = language === lang.id;
                 return (
@@ -578,8 +593,8 @@ export function OpeningExperience() {
                     className={cn(
                       "shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-medium transition",
                       active
-                        ? "bg-paper-surface text-ink shadow-2xs"
-                        : "text-ink-muted hover:text-ink"
+                        ? "bg-white text-ink shadow-2xs"
+                        : "text-zinc-500 hover:text-ink"
                     )}
                   >
                     {lang.label}
@@ -588,24 +603,17 @@ export function OpeningExperience() {
               })}
             </div>
 
-            <AuthButton
-              redirectTo="/"
-              onAuthChange={(u) => setCurrentUser(u)}
-            />
+            <AuthButton redirectTo="/" onAuthChange={() => undefined} />
           </div>
 
-          {/* Right: Mobile Compact Controls */}
           <div className="flex items-center gap-2 md:hidden">
-            <AuthButton
-              redirectTo="/"
-              onAuthChange={(u) => setCurrentUser(u)}
-            />
+            <AuthButton redirectTo="/" onAuthChange={() => undefined} />
             <button
               type="button"
               onClick={() => setMobileMenuOpen((prev) => !prev)}
               aria-label={mobileMenuOpen ? "Close menu" : "Open menu"}
               aria-expanded={mobileMenuOpen}
-              className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-paper-line bg-paper text-ink transition hover:border-ink/30"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-zinc-200 bg-white text-ink transition hover:border-zinc-400"
             >
               {mobileMenuOpen ? (
                 <X className="h-4 w-4" />
@@ -616,7 +624,6 @@ export function OpeningExperience() {
           </div>
         </div>
 
-        {/* Mobile Floating Dropdown Card */}
         <AnimatePresence>
           {mobileMenuOpen && (
             <motion.div
@@ -624,7 +631,7 @@ export function OpeningExperience() {
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -8 }}
               transition={{ duration: 0.18 }}
-              className="shadow-notebook mt-2 overflow-hidden rounded-3xl border border-paper-line bg-paper-surface p-4 md:hidden"
+              className="shadow-notebook mt-2 overflow-hidden rounded-3xl border border-zinc-200 bg-white p-4 md:hidden"
             >
               <div className="space-y-3.5">
                 {!showDetails && (
@@ -634,7 +641,7 @@ export function OpeningExperience() {
                         key={item.href}
                         href={item.href}
                         onClick={() => setMobileMenuOpen(false)}
-                        className="rounded-xl border border-paper-line bg-paper px-3.5 py-2.5 text-xs font-semibold text-ink"
+                        className="rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2.5 text-center text-xs font-semibold text-ink"
                       >
                         {item.label}
                       </a>
@@ -642,7 +649,7 @@ export function OpeningExperience() {
                   </nav>
                 )}
 
-                <div className="flex items-center justify-between gap-1 rounded-full bg-[#F1EBE0] p-1">
+                <div className="flex items-center justify-between gap-1 rounded-full bg-zinc-100 p-1">
                   {LANGUAGE_OPTIONS.map((lang) => {
                     const active = language === lang.id;
                     return (
@@ -653,8 +660,8 @@ export function OpeningExperience() {
                         className={cn(
                           "flex-1 rounded-full py-1.5 text-xs font-semibold transition",
                           active
-                            ? "bg-paper-surface text-ink shadow-2xs"
-                            : "text-ink-muted hover:text-ink"
+                            ? "bg-white text-ink shadow-2xs"
+                            : "text-zinc-500 hover:text-ink"
                         )}
                       >
                         {lang.label}
@@ -672,12 +679,12 @@ export function OpeningExperience() {
                       voice.stop();
                       setTimetableOpen(true);
                     }}
-                    className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-full border border-paper-line bg-paper px-4 text-xs font-semibold text-ink"
+                    className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-full border border-zinc-200 bg-zinc-50 px-4 text-xs font-semibold text-ink"
                   >
-                    <CalendarClock className="h-4 w-4 text-accent" />
+                    <CalendarClock className="h-4 w-4 text-amber-500" />
                     <span>{copy.timetableBtn}</span>
                     {timetableProgress.total > 0 && (
-                      <span className="rounded-full bg-[#FEF08A] px-1.5 py-0.5 text-[10px] font-bold text-ink">
+                      <span className="rounded-full bg-[#FACC15] px-1.5 py-0.5 text-[10px] font-bold text-ink">
                         {timetableProgress.done}/{timetableProgress.total}
                       </span>
                     )}
@@ -691,9 +698,9 @@ export function OpeningExperience() {
       </header>
 
       {/* ================================================================
-          MAIN BODY: EDITORIAL LANDING vs FOCUSED CLASS PICKER
+          MAIN BODY
       ================================================================ */}
-      <main className="flex w-full flex-1 flex-col">
+      <main className="relative z-10 flex w-full flex-1 flex-col">
         <AnimatePresence mode="wait">
           {!showDetails || !activeBand ? (
             <motion.div
@@ -705,16 +712,23 @@ export function OpeningExperience() {
               className="flex w-full flex-col"
             >
               {/* ------------------------------------------------------
-                  EFFORTLESS CALM HERO + OPEN-NOTEBOOK LIVING DEMO
+                  SECTION 0: FULL-VIEWPORT STUDIO HERO (100% FIRST SCREEN)
               ------------------------------------------------------ */}
-              <section className="w-full px-4 pb-8 pt-10 sm:px-8 sm:pb-12 sm:pt-16">
-                <div className="mx-auto max-w-2xl text-center">
-                  <span className="inline-flex items-center gap-2 rounded-full border border-paper-line bg-paper-surface/90 px-3.5 py-1 text-xs font-medium text-ink-muted shadow-2xs">
-                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+              <section className="relative flex min-h-[calc(100dvh-76px)] w-full flex-col items-center justify-between overflow-hidden px-4 pb-8 pt-10 sm:px-8 sm:pb-10 sm:pt-12">
+                {/* Clean outer-edge slow vertical pop-ups framed on the hero */}
+                <AmbientTopicPopups />
+
+                {/* Top spacer to keep visual center balanced */}
+                <div className="hidden h-2 sm:block" />
+
+                {/* Centerpiece Hero Content */}
+                <div className="relative z-10 mx-auto flex w-full max-w-[780px] flex-col items-center text-center">
+                  <span className="inline-flex items-center gap-2 rounded-full border border-zinc-200 bg-white/95 px-3.5 py-1.5 text-xs font-semibold text-zinc-700 shadow-2xs">
+                    <span className="h-2 w-2 rounded-full bg-[#FACC15] ring-2 ring-[#FEF08A]" />
                     {copy.heroBadge}
                   </span>
 
-                  <h1 className="mt-5 font-serif text-[40px] leading-[1.05] tracking-[-0.02em] text-ink sm:text-[62px] lg:text-[72px]">
+                  <h1 className="mt-6 font-serif text-[44px] leading-[1.03] tracking-[-0.025em] text-ink sm:text-[66px] lg:text-[78px]">
                     {copy.heroLine1}
                     <br />
                     <span className="highlighter-mark italic">
@@ -722,68 +736,85 @@ export function OpeningExperience() {
                     </span>
                   </h1>
 
-                  <p className="mx-auto mt-5 max-w-xl text-sm leading-relaxed text-ink-muted sm:text-base lg:text-[17px]">
+                  <p className="mx-auto mt-5 max-w-xl text-sm leading-relaxed text-zinc-600 sm:text-base lg:text-[18px]">
                     {copy.heroSub}
                   </p>
 
-                  {/* Clean Calm CTA Row */}
-                  <div className="mt-7 flex flex-wrap items-center justify-center gap-2.5 sm:gap-3">
-                    <button
-                      type="button"
-                      onClick={scrollToSubjects}
-                      className="inline-flex h-12 items-center justify-center gap-2 rounded-full bg-ink px-7 text-sm font-semibold text-paper shadow-sm transition hover:-translate-y-0.5 hover:bg-ink/90"
-                    >
-                      <span>{copy.ctaStart}</span>
-                      <ArrowRight className="h-4 w-4" />
-                    </button>
+                  {/* Signature Interactive AI Command Bar */}
+                  <form
+                    onSubmit={handleHeroSubmit}
+                    className="shadow-notebook mt-8 flex w-full max-w-[660px] flex-col gap-2 rounded-[26px] border border-zinc-200/90 bg-white p-2 transition focus-within:border-[#111113] focus-within:ring-4 focus-within:ring-[#FEF08A]/70 sm:flex-row sm:items-center sm:rounded-full sm:p-2 sm:pl-5"
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-2.5 px-2 sm:px-0">
+                      <Sparkles className="h-4 w-4 shrink-0 text-amber-500" />
+                      <input
+                        type="text"
+                        value={heroPrompt}
+                        onChange={(e) => setHeroPrompt(e.target.value)}
+                        placeholder={copy.heroInputPlaceholder}
+                        className="h-11 min-w-0 flex-1 bg-transparent text-sm text-ink placeholder:text-zinc-400 focus:outline-none"
+                      />
+                    </div>
 
-                    <button
-                      type="button"
-                      onClick={() => {
-                        stopAnySpeech();
-                        voice.stop();
-                        setScanOpen(true);
-                      }}
-                      className="inline-flex h-12 items-center justify-center gap-2 rounded-full border border-paper-line bg-paper-surface px-6 text-sm font-semibold text-ink shadow-2xs transition hover:-translate-y-0.5 hover:border-ink/30"
-                    >
-                      <Camera className="h-4 w-4 text-accent" />
-                      <span>{copy.ctaScan}</span>
-                    </button>
+                    <div className="flex items-center justify-end gap-1.5 px-1 pb-1 sm:p-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          stopAnySpeech();
+                          voice.stop();
+                          setScanOpen(true);
+                        }}
+                        title={copy.ctaScan}
+                        aria-label={copy.ctaScan}
+                        className="inline-flex h-10 items-center justify-center gap-1.5 rounded-full border border-zinc-200 bg-zinc-50 px-3.5 text-xs font-semibold text-zinc-700 transition hover:border-zinc-400 hover:bg-white hover:text-ink"
+                      >
+                        <Camera className="h-4 w-4" />
+                        <span className="hidden sm:inline">{copy.scanShort}</span>
+                      </button>
 
-                    <button
-                      type="button"
-                      onClick={() => {
-                        stopAnySpeech();
-                        voice.toggle();
-                      }}
-                      aria-label={copy.micLabel}
-                      title={copy.micLabel}
-                      className={cn(
-                        "inline-flex h-12 items-center justify-center gap-2 rounded-full border transition",
-                        voice.listening
-                          ? "animate-pulse border-rose-500 bg-rose-500 px-5 text-xs font-semibold text-white"
-                          : "w-12 border-paper-line bg-paper-surface text-ink shadow-2xs hover:border-ink/30"
-                      )}
-                    >
-                      {voice.listening ? (
-                        <>
-                          <Square className="h-3.5 w-3.5 fill-current" />
-                          <span>{copy.listeningLabel}</span>
-                        </>
-                      ) : (
-                        <Mic className="h-4 w-4" />
-                      )}
-                    </button>
-                  </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          stopAnySpeech();
+                          voice.toggle();
+                        }}
+                        aria-label={copy.micLabel}
+                        title={copy.micLabel}
+                        className={cn(
+                          "inline-flex h-10 items-center justify-center gap-1.5 rounded-full border transition",
+                          voice.listening
+                            ? "animate-pulse border-rose-500 bg-rose-500 px-3.5 text-xs font-semibold text-white"
+                            : "w-10 border-zinc-200 bg-zinc-50 text-zinc-700 hover:border-zinc-400 hover:bg-white hover:text-ink"
+                        )}
+                      >
+                        {voice.listening ? (
+                          <>
+                            <Square className="h-3.5 w-3.5 fill-current" />
+                            <span>{copy.listeningLabel}</span>
+                          </>
+                        ) : (
+                          <Mic className="h-4 w-4" />
+                        )}
+                      </button>
 
-                  {/* Live Spoken Transcript Pill (Only when mic is active) */}
+                      <button
+                        type="submit"
+                        className="inline-flex h-10 items-center justify-center gap-1.5 rounded-full bg-[#FACC15] px-5 text-xs font-bold text-[#111113] shadow-2xs ring-1 ring-amber-400/60 transition hover:bg-[#EAB308] sm:h-11 sm:px-6 sm:text-sm"
+                      >
+                        <span>{copy.heroAskBtn}</span>
+                        <ArrowRight className="h-4 w-4" />
+                      </button>
+                    </div>
+                  </form>
+
+                  {/* Live Spoken Transcript Pill */}
                   <AnimatePresence>
                     {voice.listening && (
                       <motion.div
                         initial={{ opacity: 0, y: -4 }}
                         animate={{ opacity: 1, y: 0 }}
                         exit={{ opacity: 0, y: -4 }}
-                        className="mx-auto mt-3.5 inline-flex max-w-md items-center gap-2 rounded-full border border-rose-200 bg-rose-50 px-4 py-1.5 text-xs font-medium text-rose-900"
+                        className="mx-auto mt-3 inline-flex max-w-md items-center gap-2 rounded-full border border-rose-200 bg-rose-50 px-4 py-1.5 text-xs font-medium text-rose-900"
                       >
                         <span className="h-2 w-2 shrink-0 animate-ping rounded-full bg-rose-500" />
                         <span className="truncate">
@@ -793,13 +824,68 @@ export function OpeningExperience() {
                     )}
                   </AnimatePresence>
 
-                  <p className="mt-4 text-xs text-ink-muted">
-                    {copy.trustLine}
-                  </p>
+                  {/* Instant Try Chips */}
+                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                    {HERO_QUICK_PROMPTS.map((item) => (
+                      <button
+                        key={item.label}
+                        type="button"
+                        onClick={() =>
+                          launchTopicInClassroom(
+                            item.prompt,
+                            item.cls,
+                            item.subject
+                          )
+                        }
+                        className="rounded-full border border-zinc-200/90 bg-white/90 px-3.5 py-1.5 text-xs font-medium text-zinc-600 transition hover:border-[#111113] hover:bg-[#FEF9C3] hover:text-ink"
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <p className="mt-4 text-xs text-zinc-500">{copy.trustLine}</p>
                 </div>
 
-                {/* Open 2-Page Living Smart Notebook Demo */}
-                <div className="mt-10 sm:mt-14">
+                {/* Bottom Scroll Cue into Live Demo Section */}
+                <div className="relative z-10 mt-8 flex flex-col items-center">
+                  <button
+                    type="button"
+                    onClick={() => scrollToSection("live-demo")}
+                    className="group inline-flex items-center gap-2 rounded-full border border-zinc-200 bg-white/90 px-4 py-2 text-xs font-semibold text-zinc-600 shadow-2xs transition hover:border-[#111113] hover:text-ink"
+                  >
+                    <span>{copy.scrollDemoLabel}</span>
+                    <ArrowDown className="h-3.5 w-3.5 text-amber-500 transition group-hover:translate-y-0.5" />
+                  </button>
+                </div>
+              </section>
+
+              {/* ------------------------------------------------------
+                  SECTION 1: DEDICATED SCROLL-REVEAL LIVE CLASSROOM DEMO
+              ------------------------------------------------------ */}
+              <section
+                id="live-demo"
+                className="w-full scroll-mt-20 border-t border-zinc-200/70 bg-zinc-50/50 px-4 py-16 sm:px-8 sm:py-24"
+              >
+                <div className="mx-auto max-w-xl text-center">
+                  <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-zinc-500">
+                    {copy.demoEyebrow}
+                  </p>
+                  <h2 className="mt-2.5 font-serif text-3xl leading-[1.12] tracking-tight text-ink sm:text-5xl">
+                    {copy.demoHeadingPre}{" "}
+                    <span className="highlighter-mark italic">
+                      {copy.demoHeadingEm}
+                    </span>
+                  </h2>
+                </div>
+
+                <motion.div
+                  initial={{ opacity: 0, y: 36, scale: 0.985 }}
+                  whileInView={{ opacity: 1, y: 0, scale: 1 }}
+                  viewport={{ once: true, amount: 0.18 }}
+                  transition={{ duration: 0.55, ease: [0.22, 1, 0.36, 1] }}
+                  className="mt-10 sm:mt-12"
+                >
                   <LiveBoardPreview
                     language={language}
                     teacherId={teacherId}
@@ -808,11 +894,11 @@ export function OpeningExperience() {
                       launchTopicInClassroom(topic, cls, subj)
                     }
                   />
-                </div>
+                </motion.div>
               </section>
 
               {/* ------------------------------------------------------
-                  ALL EDITORIAL STORYTELLING SECTIONS
+                  ALL LANDING SECTIONS (NO PRICING)
               ------------------------------------------------------ */}
               <LandingSections
                 language={language}
@@ -826,10 +912,8 @@ export function OpeningExperience() {
                 onQuickTopic={(topic, cls, subj) =>
                   launchTopicInClassroom(topic, cls, subj)
                 }
-                onSelectPlan={handleSelectPlan}
               />
 
-              {/* Mobile bottom clearance for sticky bar */}
               <div className="h-16 md:hidden" />
             </motion.div>
           ) : (
@@ -844,21 +928,21 @@ export function OpeningExperience() {
               transition={{ duration: 0.22 }}
               className="mx-auto grid w-full max-w-[1080px] items-start gap-6 px-4 py-10 sm:px-8 sm:py-14 lg:grid-cols-[1fr_340px] xl:gap-8"
             >
-              <section className="shadow-notebook rounded-[26px] bg-paper-surface p-5 sm:p-8">
-                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-paper-line pb-4">
+              <section className="shadow-notebook rounded-[26px] border border-zinc-200 bg-white p-5 sm:p-8">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 pb-4">
                   <button
                     type="button"
                     onClick={handleBackToHome}
-                    className="inline-flex items-center gap-1.5 rounded-full border border-paper-line bg-paper px-4 py-2 text-xs font-semibold text-ink transition hover:border-ink/30"
+                    className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200 bg-zinc-50 px-4 py-2 text-xs font-semibold text-ink transition hover:border-zinc-400"
                   >
                     <ArrowLeft className="h-3.5 w-3.5" />
                     {copy.back}
                   </button>
                   <div className="flex items-center gap-2">
-                    <span className="rounded-full bg-paper px-3 py-1 text-xs font-medium text-ink-muted">
+                    <span className="rounded-full bg-zinc-100 px-3 py-1 text-xs font-medium text-zinc-600">
                       {copy.bandChip[activeBand.id]}
                     </span>
-                    <span className="rounded-full bg-[#FEF08A] px-3.5 py-1 text-xs font-semibold text-ink">
+                    <span className="rounded-full bg-[#FACC15] px-3.5 py-1 text-xs font-bold text-[#111113]">
                       {activeBand.label}
                     </span>
                   </div>
@@ -866,7 +950,7 @@ export function OpeningExperience() {
 
                 {/* 1. Exact Class */}
                 <div className="mt-6">
-                  <p className="mb-3 text-xs font-semibold uppercase tracking-wider text-ink-muted">
+                  <p className="mb-3 text-xs font-semibold uppercase tracking-wider text-zinc-500">
                     {copy.stepClass}
                   </p>
                   <div className="flex flex-wrap gap-2.5">
@@ -880,8 +964,8 @@ export function OpeningExperience() {
                           className={cn(
                             "min-w-24 rounded-2xl border px-5 py-3 text-sm font-semibold transition",
                             active
-                              ? "border-ink bg-ink text-paper shadow-xs"
-                              : "border-paper-line bg-paper text-ink hover:border-ink/30"
+                              ? "border-[#111113] bg-[#111113] text-white shadow-xs"
+                              : "border-zinc-200 bg-zinc-50 text-ink hover:border-zinc-400"
                           )}
                         >
                           Class {cls}
@@ -894,7 +978,7 @@ export function OpeningExperience() {
                 {/* 2. Stream Selector */}
                 {activeBand.streams && (
                   <div className="mt-7">
-                    <p className="mb-3 text-xs font-semibold uppercase tracking-wider text-ink-muted">
+                    <p className="mb-3 text-xs font-semibold uppercase tracking-wider text-zinc-500">
                       {copy.stepStream}
                     </p>
                     <div className="grid gap-3 sm:grid-cols-2">
@@ -908,8 +992,8 @@ export function OpeningExperience() {
                             className={cn(
                               "rounded-2xl border p-4 text-left transition",
                               active
-                                ? "border-ink bg-[#FEF08A]/35 shadow-xs"
-                                : "border-paper-line bg-paper hover:border-ink/30"
+                                ? "border-[#111113] bg-[#FEF9C3] shadow-xs"
+                                : "border-zinc-200 bg-zinc-50 hover:border-zinc-400"
                             )}
                           >
                             <div className="flex items-center justify-between gap-2">
@@ -920,7 +1004,7 @@ export function OpeningExperience() {
                                 <Check className="h-4 w-4 shrink-0 text-ink" />
                               )}
                             </div>
-                            <p className="mt-1 text-xs text-ink-muted">
+                            <p className="mt-1 text-xs text-zinc-600">
                               {stream.description}
                             </p>
                           </button>
@@ -933,7 +1017,7 @@ export function OpeningExperience() {
                 {/* 3. Subject Selector */}
                 {subjectList.length > 0 && (
                   <div className="mt-7">
-                    <p className="mb-3 text-xs font-semibold uppercase tracking-wider text-ink-muted">
+                    <p className="mb-3 text-xs font-semibold uppercase tracking-wider text-zinc-500">
                       {copy.stepSubject(Boolean(activeBand.streams))}
                     </p>
                     <div className="flex flex-wrap gap-2.5">
@@ -947,8 +1031,8 @@ export function OpeningExperience() {
                             className={cn(
                               "rounded-full border px-5 py-2.5 text-sm font-medium transition",
                               active
-                                ? "border-ink bg-[#FEF08A] text-ink"
-                                : "border-paper-line bg-paper text-ink hover:border-ink/30"
+                                ? "border-[#111113] bg-[#FACC15] font-semibold text-[#111113]"
+                                : "border-zinc-200 bg-zinc-50 text-ink hover:border-zinc-400"
                             )}
                           >
                             {subject}
@@ -961,9 +1045,9 @@ export function OpeningExperience() {
 
                 {/* Exam Focus */}
                 {activeBand.streams && activeStream && (
-                  <div className="mt-7 rounded-2xl border border-paper-line bg-paper p-4">
+                  <div className="mt-7 rounded-2xl border border-zinc-200 bg-zinc-50 p-4">
                     <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                      <span className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
+                      <span className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
                         {copy.focusLabel}
                       </span>
                       <div className="flex flex-wrap gap-2">
@@ -973,8 +1057,8 @@ export function OpeningExperience() {
                           className={cn(
                             "whitespace-nowrap rounded-full px-4 py-2 text-xs font-semibold transition",
                             examMode === "board"
-                              ? "bg-ink text-paper"
-                              : "border border-paper-line bg-paper-surface text-ink-muted hover:text-ink"
+                              ? "bg-[#111113] text-white"
+                              : "border border-zinc-200 bg-white text-zinc-600 hover:text-ink"
                           )}
                         >
                           {copy.focusBoard}
@@ -985,8 +1069,8 @@ export function OpeningExperience() {
                           className={cn(
                             "whitespace-nowrap rounded-full px-4 py-2 text-xs font-semibold transition",
                             examMode === "competitive"
-                              ? "bg-accent text-white"
-                              : "border border-paper-line bg-paper-surface text-ink-muted hover:text-ink"
+                              ? "bg-[#FACC15] text-[#111113]"
+                              : "border border-zinc-200 bg-white text-zinc-600 hover:text-ink"
                           )}
                         >
                           {copy.focusEntrance} (
@@ -999,7 +1083,7 @@ export function OpeningExperience() {
               </section>
 
               {/* Sticky Summary Card */}
-              <aside className="shadow-notebook rounded-[26px] bg-paper-surface p-6 lg:sticky lg:top-24">
+              <aside className="shadow-notebook rounded-[26px] border border-zinc-200 bg-white p-6 lg:sticky lg:top-24">
                 <div className="flex items-center gap-3">
                   <TeacherAvatar
                     teacherId={teacher.id}
@@ -1010,21 +1094,21 @@ export function OpeningExperience() {
                     <h2 className="font-serif text-2xl text-ink">
                       {copy.summaryTitle}
                     </h2>
-                    <p className="text-xs text-ink-muted">
+                    <p className="text-xs text-zinc-500">
                       {getTeacherLabel(teacher.id, language)}
                     </p>
                   </div>
                 </div>
 
-                <dl className="mt-5 space-y-3 border-y border-paper-line py-4 text-sm">
+                <dl className="mt-5 space-y-3 border-y border-zinc-200 py-4 text-sm">
                   <div className="flex items-center justify-between gap-2">
-                    <dt className="text-ink-muted">{copy.summaryTeacher}</dt>
+                    <dt className="text-zinc-500">{copy.summaryTeacher}</dt>
                     <dd className="font-semibold text-ink">
                       {getTeacherLabel(teacher.id, language)}
                     </dd>
                   </div>
                   <div className="flex items-center justify-between gap-2">
-                    <dt className="text-ink-muted">{copy.summaryClass}</dt>
+                    <dt className="text-zinc-500">{copy.summaryClass}</dt>
                     <dd className="font-semibold text-ink">
                       {selectedClass
                         ? `Class ${selectedClass}`
@@ -1033,14 +1117,14 @@ export function OpeningExperience() {
                   </div>
                   {activeBand.streams && (
                     <div className="flex items-center justify-between gap-2">
-                      <dt className="text-ink-muted">{copy.summaryStream}</dt>
+                      <dt className="text-zinc-500">{copy.summaryStream}</dt>
                       <dd className="font-semibold text-ink">
                         {activeStream?.shortLabel ?? copy.notPicked}
                       </dd>
                     </div>
                   )}
                   <div className="flex items-center justify-between gap-2">
-                    <dt className="text-ink-muted">{copy.summarySubject}</dt>
+                    <dt className="text-zinc-500">{copy.summarySubject}</dt>
                     <dd className="text-right font-semibold text-ink">
                       {selectedSubject ?? copy.notPicked}
                     </dd>
@@ -1052,10 +1136,10 @@ export function OpeningExperience() {
                   disabled={!canStart}
                   onClick={handleStartClassroom}
                   className={cn(
-                    "mt-5 inline-flex h-12 w-full items-center justify-center gap-2 rounded-full text-sm font-semibold transition",
+                    "mt-5 inline-flex h-12 w-full items-center justify-center gap-2 rounded-full text-sm font-bold transition",
                     canStart
-                      ? "bg-ink text-paper hover:bg-ink/90"
-                      : "cursor-not-allowed bg-paper-line text-ink-muted"
+                      ? "bg-[#FACC15] text-[#111113] shadow-sm hover:bg-[#EAB308]"
+                      : "cursor-not-allowed bg-zinc-100 text-zinc-400"
                   )}
                 >
                   <span>{copy.startBtn}</span>
@@ -1077,13 +1161,13 @@ export function OpeningExperience() {
             animate={{ y: 0, opacity: 1 }}
             exit={{ y: 80, opacity: 0 }}
             transition={{ duration: 0.2 }}
-            className="pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-paper-line bg-paper-surface/95 px-4 pt-2.5 backdrop-blur-md md:hidden"
+            className="pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-zinc-200 bg-white/95 px-4 pt-2.5 backdrop-blur-md md:hidden"
           >
             <div className="flex items-center gap-2.5">
               <button
                 type="button"
                 onClick={scrollToSubjects}
-                className="inline-flex h-11 flex-1 items-center justify-center gap-1.5 rounded-full bg-ink px-4 text-xs font-semibold text-paper"
+                className="inline-flex h-11 flex-1 items-center justify-center gap-1.5 rounded-full bg-[#FACC15] px-4 text-xs font-bold text-[#111113]"
               >
                 <span>{copy.ctaStart}</span>
                 <ArrowRight className="h-3.5 w-3.5" />
@@ -1095,9 +1179,9 @@ export function OpeningExperience() {
                   voice.stop();
                   setScanOpen(true);
                 }}
-                className="inline-flex h-11 items-center justify-center gap-1.5 rounded-full border border-paper-line bg-paper px-4 text-xs font-semibold text-ink"
+                className="inline-flex h-11 items-center justify-center gap-1.5 rounded-full border border-zinc-200 bg-white px-4 text-xs font-semibold text-ink"
               >
-                <Camera className="h-4 w-4 text-accent" />
+                <Camera className="h-4 w-4 text-zinc-700" />
                 <span>{copy.scanShort}</span>
               </button>
             </div>
@@ -1112,7 +1196,7 @@ export function OpeningExperience() {
             initial={{ opacity: 0, y: 16 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 16 }}
-            className="fixed bottom-20 left-1/2 z-50 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 rounded-full bg-ink px-5 py-3 text-center text-xs font-medium text-paper shadow-lg md:bottom-6"
+            className="fixed bottom-20 left-1/2 z-50 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 rounded-full bg-[#111113] px-5 py-3 text-center text-xs font-medium text-white shadow-lg md:bottom-6"
           >
             {infoToast}
           </motion.div>
