@@ -8,6 +8,7 @@ import {
   normalizeMathExpression,
   shouldUsePiTicks,
 } from "@/lib/graphEngine";
+import { validateInscribedTriangleRectangle } from "@/lib/geometryOptimizerGuard";
 import { validateMathSolution } from "@/lib/mathEval";
 import { analyzeProblem, type ProblemGuardResult } from "@/lib/problemGuard";
 import {
@@ -94,6 +95,18 @@ const UNIVERSAL_MATH_VISUAL_INSTRUCTION = [
   "- Mathematical Accuracy First: Axes, intercepts, curve direction, key points, variables, angles, and boundaries must match the exact equations with zero silent assumptions. Never present an approximate sketch as an exact scale plot. If mathematical accuracy cannot be guaranteed or the problem is unbounded_or_ill_posed, omit the visual (visualSpec: null, needsDiagram: false).",
   "- Structured Visual Explanation (in the lesson's language, e.g., Hinglish): Whenever visualSpec or needsDiagram is used, populate visualSpec.caption (and/or diagramLabels + the relevant step's diagramFocus) concisely covering: (a) what the visual represents, (b) key components and mathematical meaning of labels, (c) how it helps solve the problem, and (d) the key takeaway for the student.",
   "- Complete Consistency: Keep visual labels, equations, and written step-by-step derivations strictly consistent.",
+].join("\n");
+
+const GEOMETRY_OPTIMIZATION_PROTOCOL = [
+  "GEOMETRY & COORDINATE OPTIMIZATION PROTOCOL (MANDATORY BEFORE DIFFERENTIATING):",
+  "Follow this strict sequence for every geometry/coordinate optimization problem:",
+  "1. Identify the exact geometric configuration and coordinates of all relevant vertices/boundaries.",
+  "2. Define every variable unambiguously (NEVER reuse the same symbol x for both a global coordinate X and a local offset/half-width x).",
+  "3. If using symmetry about a vertical axis X = X_mid, explicitly state that x is the half-width from X = X_mid (so Width = 2x) and write the upper-right vertex as P = (X_mid + x, y).",
+  "4. Substitute the actual vertex coordinates (e.g., X = X_mid + x) into the boundary equation to express height y(x) — NEVER substitute raw x into an unshifted line equation.",
+  "5. Construct the objective function A(x) and VERIFY IT AGAINST BOUNDARY GEOMETRY (e.g., check A(0) = 0 and A(upper domain limit) = 0) BEFORE taking any derivative.",
+  "6. State the valid open domain, then differentiate, solve A'(x) = 0, verify the critical point lies inside the domain, prove max/min via A''(x), and compute exact dimensions + final area.",
+  "7. Visual labels and coordinates in any diagram/plot MUST match the exact variable definitions used in the equations.",
 ].join("\n");
 
 function markModelUnhealthy(model: string, durationMs = DEFAULT_COOLDOWN_MS) {
@@ -239,6 +252,26 @@ function buildCorrectionFeedback(
     "- Smartboard equations (mathLatex), written explanation (explanation / beat.text), subtitles (beat.speech), and narration (speech / voiceScript) MUST all use the EXACT same canonical equations and coefficients.",
     "- Verify 1st and 2nd derivatives directly from the canonical expression (e.g. 80 cos(2θ) and -160 sin(2θ)) and substitute your final answer back into the ORIGINAL problem.",
   ].join("\n");
+}
+
+function mergeGeometryValidationReport(
+  report: ReturnType<typeof validateMathSolution>,
+  geoReport: ReturnType<typeof validateInscribedTriangleRectangle>
+): ReturnType<typeof validateMathSolution> {
+  const failedChecks = geoReport.applicable
+    ? geoReport.checks.filter((check) => !check.passed)
+    : [];
+  if (failedChecks.length === 0) return report;
+
+  return {
+    ...report,
+    status: "failed_validation",
+    summary:
+      "Geometry validation failed: " +
+      failedChecks.map((check) => check.detail).join(" "),
+    checks: [...report.checks, ...failedChecks],
+    warnings: [...report.warnings, ...geoReport.warnings],
+  };
 }
 
 function buildProblemGuardPromptBlock(guard: ProblemGuardResult): string {
@@ -602,12 +635,16 @@ function buildLessonSystemInstruction(
 
   const subjectAccuracyRule = `SUBJECT ACCURACY: If the topic clearly belongs to another NCERT subject than "${req.subject}" (e.g., Matrices/Integrals/Probability -> Mathematics; Genetics/Biotech -> Biology; Electrochemistry/Aldehydes -> Chemistry; Electric Charges/Optics -> Physics), set "subject" to the TRUE NCERT subject and set syllabusCheck.status = "different_subject" with a crisp 1-line note.`;
 
-  const universalMathsBlock = isMathsRequest(req)
-    ? [
-        `MATHS RULES: Use ${pacing.stepRange} crisp steps matching the pacing tier. Verify arithmetic, signs, limits, domains, and units. Only populate 'visualSpec' when function_plot or linear_program fits accurately; else null.`,
-        UNIVERSAL_MATH_VISUAL_INSTRUCTION,
-      ].join("\n")
-    : "";
+  const isMath = isMathsRequest(req);
+  const universalMathsBlock = [
+    isMath
+      ? `MATHS RULES: Use ${pacing.stepRange} crisp steps matching the pacing tier. Verify arithmetic, signs, limits, domains, and units. Only populate 'visualSpec' when function_plot or linear_program fits accurately; else null.`
+      : "",
+    isMath ? UNIVERSAL_MATH_VISUAL_INSTRUCTION : "",
+    isProblem ? GEOMETRY_OPTIMIZATION_PROTOCOL : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
 
   const pacingRule = `ADAPTIVE TIME PACING (${pacing.tier.toUpperCase()} — ${pacing.durationLabel}): Use ${pacing.stepRange} steps. Keep board text crisp and scannable, while giving the spoken explanation ('voiceScript' for Hinglish; 'speech' for Hindi/English) ${pacing.speechWords} (${pacing.sentenceRange}) so the teacher explains genuinely like a human tutor instead of rushing. Keep each step's spoken script comfortably under 1500 characters.`;
 
@@ -2496,6 +2533,7 @@ export async function generateLessonStepWithGemini(
       : "CONCEPT MODE: Keep explanation crisp (1-2 sentences) and put high-value memorable points in beats[].",
     ...(isProblem && isMath
       ? [
+          GEOMETRY_OPTIMIZATION_PROTOCOL,
           "CANONICAL EQUATION & SYNC LOCK (MANDATORY): Maintain ONE canonical mathematical expression per step. Verify consecutive equations are 100% equivalent before returning JSON. NEVER silently change coefficients, signs, exponents, variables, denominators, or trig identities (e.g. Area = (10 cos θ)(8 sin θ) = 80 sin θ cos θ = 40 sin(2θ), 1st derivative = 80 cos(2θ), 2nd derivative = -160 sin(2θ); NEVER emit 40 sin θ cos θ = 20 sin(2θ)). Double-check 2nd derivative sign: > 0 is ALWAYS local MINIMUM, < 0 is local MAXIMUM. Smartboard mathLatex, explanation, beat.text, beat.speech, and voiceScript MUST all use the exact same canonical equations.",
         ]
       : []),
@@ -2937,6 +2975,13 @@ export async function generateLessonWrapupWithGemini(
           stepNarrations: buildWrapupNarrations(finalWrapup),
           retried: false,
         });
+        let geoReport = validateInscribedTriangleRectangle({
+          problemText: req.topic,
+          stepMathLatex: req.stepMathLatex ?? [],
+          stepNarrations: buildWrapupNarrations(finalWrapup),
+          claimedFinalAnswer: finalWrapup.finalAnswer ?? null,
+        });
+        report = mergeGeometryValidationReport(report, geoReport);
         if (report.status === "failed_validation") {
           console.warn(
             "[wrapup-math-qa] " +
@@ -2949,7 +2994,13 @@ export async function generateLessonWrapupWithGemini(
             const retryRaw = await generateJsonTextFast({
               ai,
               model,
-              contents: userPrompt + "\n\n" + buildCorrectionFeedback(report),
+              contents:
+                userPrompt +
+                "\n\n" +
+                buildCorrectionFeedback(report) +
+                (geoReport.correctionPrompt
+                  ? "\n\n" + geoReport.correctionPrompt
+                  : ""),
               systemInstruction,
               temperature: 0.08,
               maxOutputTokens: 1900,
@@ -2985,6 +3036,13 @@ export async function generateLessonWrapupWithGemini(
                   stepNarrations: buildWrapupNarrations(retryWrapup),
                   retried: true,
                 });
+                geoReport = validateInscribedTriangleRectangle({
+                  problemText: req.topic,
+                  stepMathLatex: req.stepMathLatex ?? [],
+                  stepNarrations: buildWrapupNarrations(retryWrapup),
+                  claimedFinalAnswer: retryWrapup.finalAnswer ?? null,
+                });
+                report = mergeGeometryValidationReport(report, geoReport);
                 finalWrapup = retryWrapup;
               }
             }
@@ -3232,6 +3290,13 @@ export async function generateLessonWithGemini(
           stepNarrations: initial.stepNarrations,
           retried: false,
         });
+        let geoReport = validateInscribedTriangleRectangle({
+          problemText: req.topic,
+          stepMathLatex: initial.stepLatex,
+          stepNarrations: initial.stepNarrations,
+          claimedFinalAnswer: finalLesson.finalAnswer ?? null,
+        });
+        report = mergeGeometryValidationReport(report, geoReport);
 
         if (report.status === "failed_validation") {
           console.warn(
@@ -3243,7 +3308,13 @@ export async function generateLessonWithGemini(
             const retryRaw = await generateJsonTextFast({
               ai,
               model,
-              contents: promptText + "\n\n" + buildCorrectionFeedback(report),
+              contents:
+                promptText +
+                "\n\n" +
+                buildCorrectionFeedback(report) +
+                (geoReport.correctionPrompt
+                  ? "\n\n" + geoReport.correctionPrompt
+                  : ""),
               systemInstruction,
               temperature: 0.08,
               maxOutputTokens: pacing.maxOutputTokens,
@@ -3291,6 +3362,13 @@ export async function generateLessonWithGemini(
                     stepNarrations: retriedPayload.stepNarrations,
                     retried: true,
                   });
+                  geoReport = validateInscribedTriangleRectangle({
+                    problemText: req.topic,
+                    stepMathLatex: retriedPayload.stepLatex,
+                    stepNarrations: retriedPayload.stepNarrations,
+                    claimedFinalAnswer: retriedLesson.finalAnswer ?? null,
+                  });
+                  report = mergeGeometryValidationReport(report, geoReport);
                   finalLesson = retriedLesson;
                 }
               }
