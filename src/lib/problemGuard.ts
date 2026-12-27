@@ -57,6 +57,8 @@ const NON_NUMERICAL_SUBJECTS = new Set([
 
 function normalizeMathText(raw: string): string {
   return raw
+    .replace(/\\\[|\\\]|\\\(|\\\)/g, " ")
+    .replace(/\$\$|\$/g, " ")
     .replace(/[\u2212\u2013\u2014]/g, "-")
     .replace(/³|<sup>3<\/sup>/gi, "^3")
     .replace(/²|<sup>2<\/sup>/gi, "^2")
@@ -69,7 +71,7 @@ function hasExplicitEquationOrNumberWork(text: string): boolean {
   return (
     /[a-z]\s*\^\s*\d/i.test(text) ||
     /[=<>]/.test(text) ||
-    /\b(?:solve|evaluate|integrate|differentiate|find\s+(?:the\s+)?(?:max|min|maximum|minimum|area|roots|value|derivative|integral|focal|image\s+distance)|calculate|prove)\b/i.test(
+    /\b(?:solve|evaluate|integrate|differentiate|find\s+(?:karo|the\s+)?(?:max|min|maximum|minimum|area|roots|value|derivative|integral|focal|image\s+distance)|nikalo|calculate|prove)\b/i.test(
       text
     )
   );
@@ -202,8 +204,11 @@ function parseNumericToken(token: string): number | null {
 }
 
 /**
- * Extracts an explicit domain interval like "on (0, 4)", "in [0, pi/2]",
- * or "0 < x < 4", while ignoring coordinate points like P(-2, 0).
+ * Extracts explicit domain intervals:
+ * - Bounded brackets: "on (0, 4)", "in [0, pi/2]"
+ * - Double inequalities: "0 < x < 4"
+ * - One-sided domains: "a > 0", "x >= 0"
+ * Ignores coordinate points like P(-2, 0).
  */
 export function extractDomainInterval(rawPrompt: string): NumericInterval | null {
   const text = normalizeMathText(rawPrompt);
@@ -248,21 +253,63 @@ export function extractDomainInterval(rawPrompt: string): NumericInterval | null
     }
   }
 
+  // Form 3: one-sided domain inequality, e.g. "a > 0", "x >= 0", "a < 0"
+  const oneSidedRe =
+    /(?<![/'\w])([axt])\s*(>=|<=|>|<|≥|≤)\s*(-?\d+(?:\.\d+)?|(?:-?\d*)?pi(?:\/\d+)?)(?!\s*[a-z^])/i;
+  const oneSidedMatch = text.match(oneSidedRe);
+  if (oneSidedMatch) {
+    const op = oneSidedMatch[2];
+    const boundStr = oneSidedMatch[3].trim();
+    const boundVal = parseNumericToken(boundStr);
+    if (boundVal !== null) {
+      if (op === ">" || op === ">=" || op === "≥") {
+        const inc = op === ">=" || op === "≥";
+        return {
+          raw: `${inc ? "[" : "("}${boundStr}, +∞)`,
+          min: boundVal,
+          max: Number.POSITIVE_INFINITY,
+          minInclusive: inc,
+          maxInclusive: false,
+        };
+      }
+      const inc = op === "<=" || op === "≤";
+      return {
+        raw: `(-∞, ${boundStr}${inc ? "]" : ")"}`,
+        min: Number.NEGATIVE_INFINITY,
+        max: boundVal,
+        minInclusive: false,
+        maxInclusive: inc,
+      };
+    }
+  }
+
   return null;
 }
 
 /**
- * Parses a standard polynomial curve y = c3*x^3 + c2*x^2 + c1*x + c0 (degree <= 3).
- * Returns null if the expression contains unsupported non-polynomial terms.
+ * Parses a standard polynomial curve y = c3*x^3 + c2*x^2 + c1*x + c0 (degree 2 or 3).
+ * Handles LaTeX delimiters and Hinglish/English prose right after the equation.
  */
 export function parsePolynomialCurve(rawPrompt: string): PolynomialCoeffs | null {
   const text = normalizeMathText(rawPrompt);
-  const eqMatch = text.match(
-    /(?:y|f\s*\(\s*x\s*\))\s*=\s*([0-9xX+\-^.\s]+?)(?=\s*(?:\bon\b|\bfor\b|\bwhere\b|\bin\b|\bwith\b|\band\b|\bat\b|,|;|\.|$))/i
-  );
+  const eqRe =
+    /(?:y|f\s*\(\s*x\s*\))\s*=\s*([+-]?\s*(?:\d+(?:\.\d+)?)?(?:x(?:\s*\^\s*\d+)?)?(?:\s*[+-]\s*(?:\d+(?:\.\d+)?)?(?:x(?:\s*\^\s*\d+)?)?)*)/i;
+  const eqMatch = eqRe.exec(text);
   if (!eqMatch) return null;
 
-  const expr = eqMatch[1].replace(/\s+/g, "").toLowerCase();
+  const rawExpr = eqMatch[1].trim();
+  const afterMatch = text.slice(eqMatch.index + eqMatch[0].length).trimStart();
+
+  // Reject partial matches on non-polynomial expressions like sin(x), e^x, /x, etc.
+  if (
+    /^(?:\/|\*|\(|\\?(?:sin|cos|tan|sec|csc|cot|ln|log|exp|sqrt)\b|e\s*\^)/i.test(
+      afterMatch
+    )
+  ) {
+    return null;
+  }
+
+  const expr = rawExpr.replace(/\s+/g, "").toLowerCase();
   if (!expr || !expr.includes("x")) return null;
 
   const terms = expr.split(/(?=[+-])/).filter(Boolean);
@@ -345,26 +392,45 @@ function findDerivativeRoots(p: PolynomialCoeffs): number[] {
   return [r1, r2].sort((a, b) => a - b);
 }
 
-function isInInterval(value: number, interval: NumericInterval): boolean {
+function isInClosedClosure(value: number, interval: NumericInterval): boolean {
   const eps = 1e-9;
-  const aboveMin = interval.minInclusive
-    ? value >= interval.min - eps
-    : value > interval.min + eps;
-  const belowMax = interval.maxInclusive
-    ? value <= interval.max + eps
-    : value < interval.max - eps;
+  const aboveMin =
+    !Number.isFinite(interval.min) || value >= interval.min - eps;
+  const belowMax =
+    !Number.isFinite(interval.max) || value <= interval.max + eps;
+  return aboveMin && belowMax;
+}
+
+function isStrictlyInside(value: number, interval: NumericInterval): boolean {
+  const eps = 1e-9;
+  const aboveMin =
+    !Number.isFinite(interval.min) ||
+    (interval.minInclusive
+      ? value >= interval.min - eps
+      : value > interval.min + eps);
+  const belowMax =
+    !Number.isFinite(interval.max) ||
+    (interval.maxInclusive
+      ? value <= interval.max + eps
+      : value < interval.max - eps);
   return aboveMin && belowMax;
 }
 
 function formatRoot(r: number): string {
   const rounded = Math.round(r * 1e6) / 1e6;
-  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(3).replace(/\.?0+$/, "");
+  const safe = Object.is(rounded, -0) ? 0 : rounded;
+  return Number.isInteger(safe)
+    ? String(safe)
+    : safe.toFixed(3).replace(/\.?0+$/, "");
 }
 
 /**
- * Checks whether a tangent-axes / tangent-triangle area problem hits a
- * horizontal tangent singularity f'(a) = 0 with f(a) != 0 inside the domain.
- * Since Area(a) = (f(a) - a*f'(a))^2 / (2*|f'(a)|), f'(a) -> 0 causes area -> infinity.
+ * Checks whether a tangent-axes / tangent-triangle area problem is unbounded:
+ * Since Area(a) = (f(a) - a*f'(a))^2 / (2*|f'(a)|):
+ * 1. Any horizontal tangent f'(r) = 0 with f(r) != 0 inside or at the open boundary
+ *    of the domain causes Area(a) -> +infinity.
+ * 2. Asking for MAXIMUM area on an unbounded domain (e.g. a > 0) for degree >= 2
+ *    polynomials diverges as |a| -> infinity (while a finite MINIMUM can still exist).
  */
 export function checkCurveTangentSingularity(
   rawPrompt: string,
@@ -376,7 +442,9 @@ export function checkCurveTangentSingularity(
 } {
   const lower = normalizeMathText(rawPrompt).toLowerCase();
   const asksAxesAreaOrIntercept =
-    /\b(triangle|area|intercept|x-axis|axes|coordinate\s+axes)\b/i.test(lower);
+    /\b(triangle|area|intercept|x-axis|y-axis|axes|coordinate\s+axes|oab)\b/i.test(
+      lower
+    );
 
   if (!asksAxesAreaOrIntercept) {
     return { isSingular: false, roots: [], reason: null };
@@ -387,24 +455,63 @@ export function checkCurveTangentSingularity(
     return { isSingular: false, roots: [], reason: null };
   }
 
-  const derivativeRoots = findDerivativeRoots(poly);
-  const activeRoots = derivativeRoots.filter((r) => {
-    const inDomain = interval ? isInInterval(r, interval) : true;
-    const nonZeroIntercept = Math.abs(evalPoly(poly, r)) > 1e-9;
-    return inDomain && nonZeroIntercept;
-  });
+  const asksMax = /\b(maximi[sz]e|maximum|max|largest|greatest)\b/i.test(lower);
+  const asksMin = /\b(minimi[sz]e|minimum|min|smallest|least)\b/i.test(lower);
 
-  if (activeRoots.length === 0) {
+  // If the question specifically asks ONLY for minimum area, A(a) -> +infinity at a boundary
+  // or at infinity does NOT block a finite minimum (e.g. y = 12 - x^2, a > 0 has min area 32 at a = 2).
+  if (asksMin && !asksMax) {
     return { isSingular: false, roots: [], reason: null };
   }
 
-  const formattedRoots = activeRoots.map(formatRoot).join(" and a = ");
+  const derivativeRoots = findDerivativeRoots(poly);
+  const nonZeroRoots = derivativeRoots.filter(
+    (r) => Math.abs(evalPoly(poly, r)) > 1e-9
+  );
+
+  // For max-area problems, boundary roots (like a = 0 for a > 0) also send Area(a) -> +infinity
+  const activeRoots = nonZeroRoots.filter((r) => {
+    if (!interval) return true;
+    return asksMax ? isInClosedClosure(r, interval) : isStrictlyInside(r, interval);
+  });
+
+  const isUnboundedDomain =
+    interval !== null &&
+    (!Number.isFinite(interval.min) || !Number.isFinite(interval.max));
+
+  if (activeRoots.length === 0 && !(asksMax && isUnboundedDomain)) {
+    return { isSingular: false, roots: [], reason: null };
+  }
+
+  const cleanRoots = activeRoots.map((r) => {
+    const val = Math.round(r * 1e9) / 1e9;
+    return Object.is(val, -0) ? 0 : val;
+  });
+
   const domainLabel = interval ? ` on ${interval.raw}` : "";
+
+  if (cleanRoots.length > 0 && asksMax && isUnboundedDomain) {
+    const formattedRoots = cleanRoots.map(formatRoot).join(" and a = ");
+    return {
+      isSingular: true,
+      roots: cleanRoots,
+      reason: `No finite maximum area exists${domainLabel}: horizontal tangent f'(a) = 0 at a = ${formattedRoots} (with f(a) != 0) makes Area(a) -> +infinity, and Area(a) also diverges to +infinity as |a| -> infinity (any interior stationary point with A''(a) > 0 is a minimum, not a maximum).`,
+    };
+  }
+
+  if (cleanRoots.length > 0) {
+    const formattedRoots = cleanRoots.map(formatRoot).join(" and a = ");
+    return {
+      isSingular: true,
+      roots: cleanRoots,
+      reason: `Horizontal tangent singularity at a = ${formattedRoots}${domainLabel}: f'(a) = 0 while f(a) != 0, so the x-intercept and triangle area diverge to infinity (division by f'(a) = 0).`,
+    };
+  }
 
   return {
     isSingular: true,
-    roots: activeRoots.map((r) => Math.round(r * 1e9) / 1e9),
-    reason: `Horizontal tangent singularity at a = ${formattedRoots}${domainLabel}: f'(a) = 0 while f(a) != 0, so the x-intercept and triangle area diverge to infinity (division by f'(a) = 0).`,
+    roots: [],
+    reason: `No finite maximum area exists${domainLabel}: for a polynomial curve of degree >= 2 on an unbounded domain, tangent triangle area diverges to +infinity as |a| -> infinity.`,
   };
 }
 
