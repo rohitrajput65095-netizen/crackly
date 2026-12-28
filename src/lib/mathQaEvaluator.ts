@@ -578,6 +578,7 @@ function splitLatexBlocksToLines(blocks: string[]): string[] {
 }
 
 interface ObjectiveCandidate {
+  fnSymbol: string;
   varName: string;
   rawExpr: string;
   fn: (x: number) => number;
@@ -612,15 +613,18 @@ function extractObjectiveCandidates(
       }
 
       const fnMatch =
-        /(?:^|[\s,])(?:[AVSfZDL]|Area|Volume)\s*\(\s*(\\theta|θ|[a-zA-Z])\s*\)\s*=(.+)$/i.exec(
+        /(?:^|[\s,])([AVSfZDL]|Area|Volume)\s*\(\s*(\\theta|θ|[a-zA-Z])\s*\)\s*=(.+)$/i.exec(
           seg
         );
       if (!fnMatch) continue;
 
+      const rawFn = fnMatch[1].toLowerCase();
+      const fnSymbol =
+        rawFn === "area" ? "a" : rawFn === "volume" ? "v" : rawFn;
       const varToken =
-        fnMatch[1] === "\\theta" || fnMatch[1] === "θ" ? "theta" : fnMatch[1];
+        fnMatch[2] === "\\theta" || fnMatch[2] === "θ" ? "theta" : fnMatch[2];
 
-      const rhsParts = fnMatch[2]
+      const rhsParts = fnMatch[3]
         .split(/(?<![<>!=])=(?!=)/)
         .map((p) =>
           p
@@ -647,10 +651,10 @@ function extractObjectiveCandidates(
         if (finite.length < 2) continue;
         if (Math.max(...finite) - Math.min(...finite) < 1e-6) continue;
 
-        const key = `${varToken}:${normalizeLatexExpr(rhs)}`;
+        const key = `${fnSymbol}:${varToken}:${normalizeLatexExpr(rhs)}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        found.push({ varName: varToken, rawExpr: rhs, fn: compiled });
+        found.push({ fnSymbol, varName: varToken, rawExpr: rhs, fn: compiled });
         break;
       }
     }
@@ -993,11 +997,12 @@ export function evaluateMathLessonQa(input: MathQaInput): MathQaReport {
     lesson.finalAnswer
   );
 
-  // Detect conflicting objective functions for the same variable across steps
+  // Detect conflicting objective functions for the same function symbol & variable across steps
   if (objectives.length >= 2) {
     const base = objectives[0];
     const sameVarOthers = objectives.filter(
-      (o, idx) => idx > 0 && o.varName === base.varName
+      (o, idx) =>
+        idx > 0 && o.varName === base.varName && o.fnSymbol === base.fnSymbol
     );
     const probes = [0.7, 1.3, 2.1, 3.4];
     for (const other of sameVarOthers) {

@@ -1785,8 +1785,14 @@ export function validateConsecutiveMathSteps(input: {
   const hasVariable = (expr: string) =>
     /\\theta|θ|\b(?:sin|cos|tan|x)\b/i.test(expr);
 
+  const isCoordinateTuple = (expr: string) =>
+    /^\s*(?:\\left)?\(\s*[^()]+,\s*[^()]+\s*(?:\\right)?\)\s*$/.test(expr);
+
   const primaryVarEqs = equations.filter(
-    (e) => e.kind === "primary" && hasVariable(e.rhs)
+    (e) =>
+      e.kind === "primary" &&
+      hasVariable(e.rhs) &&
+      !isCoordinateTuple(e.rhs)
   );
   const firstDerivVarEqs = equations.filter(
     (e) => e.kind === "first_derivative" && hasVariable(e.rhs)
@@ -1795,10 +1801,14 @@ export function validateConsecutiveMathSteps(input: {
     (e) => e.kind === "second_derivative" && hasVariable(e.rhs)
   );
 
-  // In ellipse optimization mode, audit ONLY Area ("a") equations & derivatives —
-  // never coordinate equations like x = 5 cos θ, y = 4 sin θ, or dy/dθ.
+  // In ellipse optimization mode, audit ONLY trig Area ("a") equations & derivatives —
+  // never vertex points like A = (x, y) or intermediate 2-variable forms like A = 4xy.
   const ellipsePrimaryEqs = input.ellipseSpec
-    ? primaryVarEqs.filter((e) => getDependentSymbol(e.lhs) === "a")
+    ? primaryVarEqs.filter(
+        (e) =>
+          getDependentSymbol(e.lhs) === "a" &&
+          /\\theta|θ|\b(?:sin|cos)\b/i.test(e.rhs)
+      )
     : [];
   const ellipseFirstDerivEqs = input.ellipseSpec
     ? firstDerivVarEqs.filter((e) => getDependentSymbol(e.lhs) === "a")
