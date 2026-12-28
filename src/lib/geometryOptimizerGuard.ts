@@ -477,7 +477,8 @@ function extractClaimedAreaValues(finalAnswer: string | null): number[] {
 
 function detectUnshiftedSymmetryAliasing(
   spec: TriangleRectangleGeometrySpec,
-  allText: string
+  allText: string,
+  hasValidAreaQuadratic: boolean
 ): boolean {
   if (!spec.isSymmetric || spec.symmetryAxisX === null) return false;
   if (Math.abs(spec.symmetryAxisX) < 1e-6) return false;
@@ -495,20 +496,50 @@ function detectUnshiftedSymmetryAliasing(
 
   if (approxEqual(rawInterceptBC, expectedLocalHeightAt0, 1e-3)) return false;
 
-  // Check if height is written directly using rawInterceptBC instead of shifted altitude
-  const heightExprRe =
-    /\b(?:height|y)\s*=\s*([+-]?\s*(?:\d+(?:\.\d+)?)?\s*[a-z]\s*[+-]\s*\d+(?:\.\d+)?|[+-]?\s*\d+(?:\.\d+)?\s*[+-]\s*(?:\d+(?:\.\d+)?)?\s*[a-z])/gi;
-  for (const m of norm.matchAll(heightExprRe)) {
-    const cleaned = preprocessMathExpr(m[1]);
+  const midEscaped = formatNum(spec.symmetryAxisX).replace(
+    /[.*+?^${}()|[\]\\]/g,
+    "\\$&"
+  );
+  const shiftedSubRe = new RegExp(
+    `\\(\\s*(?:${midEscaped}\\s*\\+\\s*[a-z]|[a-z]\\s*\\+\\s*${midEscaped})\\s*\\)`,
+    "i"
+  );
+
+  let hasShiftedHeight = shiftedSubRe.test(norm);
+  let explicitHeightUnshifted = false;
+  let lineYUnshifted = false;
+
+  // Match exact linear expressions (e.g. "-2x + 24" or "12 - 2x") so collapsed spaces never swallow trailing equations
+  const linearExprRe =
+    /\b(height|h|y)\s*(?:=|is|:)\s*([+-]?\s*(?:\d+(?:\.\d+)?)?\s*[a-z]\s*[+-]\s*\d+(?:\.\d+)?|[+-]?\s*\d+(?:\.\d+)?\s*[+-]\s*(?:\d+(?:\.\d+)?)?\s*[a-z])/gi;
+  for (const m of norm.matchAll(linearExprRe)) {
+    const lhs = m[1].toLowerCase();
+    const cleaned = preprocessMathExpr(m[2]);
     const tokenized = tokenizeSingleVarExpr(cleaned);
     if (!tokenized) continue;
     const atZero = evaluateTokens(tokenized.tokens, 0);
-    if (atZero !== null && approxEqual(atZero, rawInterceptBC, 1e-2)) {
-      return true;
+    if (atZero === null) continue;
+
+    if (approxEqual(atZero, expectedLocalHeightAt0, 1e-2)) {
+      hasShiftedHeight = true;
+    } else if (approxEqual(atZero, rawInterceptBC, 1e-2)) {
+      if (lhs === "height") {
+        explicitHeightUnshifted = true;
+      } else {
+        lineYUnshifted = true;
+      }
     }
   }
 
-  return false;
+  // Stating the general boundary line y = mX + c before shifting X = mid + x is valid, not aliasing.
+  if (hasShiftedHeight && !explicitHeightUnshifted) {
+    return false;
+  }
+  if (hasShiftedHeight && hasValidAreaQuadratic) {
+    return false;
+  }
+
+  return explicitHeightUnshifted || lineYUnshifted;
 }
 
 /**
@@ -537,8 +568,18 @@ export function validateInscribedTriangleRectangle(input: {
   const warnings: string[] = [];
 
   const quadratics = extractAreaQuadratics(input.stepMathLatex);
+  const hasValidAreaQuadratic =
+    quadratics.length > 0 &&
+    quadratics.every((q) =>
+      approxEqual(q.vertexMax, spec.expectedMaxArea, 1e-2)
+    );
+
   const allText = [...input.stepMathLatex, ...input.stepNarrations].join("\n");
-  const aliasingDetected = detectUnshiftedSymmetryAliasing(spec, allText);
+  const aliasingDetected = detectUnshiftedSymmetryAliasing(
+    spec,
+    allText,
+    hasValidAreaQuadratic
+  );
 
   if (aliasingDetected) {
     checks.push({

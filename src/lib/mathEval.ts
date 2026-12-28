@@ -735,7 +735,6 @@ export function evaluateDefiniteIntegralRigorous(
 
   if (leftBad && !rightBad) {
     // Power substitution x = a + (b - a) u^2, dx = 2(b - a) u du
-    // Integrates integrable algebraic singularities like 1/sqrt(x) accurately while catching 1/x divergence
     const span = b - a;
     const subFn: CompiledMathFn = (u) => {
       const y = fn(a + span * u * u);
@@ -1019,7 +1018,6 @@ export function findAllRealRoots(
     if (Number.isFinite(y) && Math.abs(y) < 1e-7) {
       pushRoot(x);
     } else if (Number.isFinite(prevY) && Number.isFinite(y) && prevY * y < 0) {
-      // Guard against vertical asymptote sign flip by confirming magnitude decreases toward root
       const r = bisectRoot(fn, prevX, x);
       if (r !== null) pushRoot(r);
     }
@@ -1036,7 +1034,6 @@ export function findAllRealRoots(
         Math.abs(prevY) < Math.abs(y) &&
         Math.abs(prevY) < 0.05
       ) {
-        // Golden-section search on |fn(x)| in [xPrev2, x]
         let a = xPrev2;
         let b = x;
         const phi = 0.6180339887498949;
@@ -1368,7 +1365,6 @@ export function extractClaimedNumericValues(
       .replace(/\b(?:is\s+the|only|since|because|where)\b[\s\S]*$/i, "")
       .trim();
 
-    // Split on "or", "and", ",", "≈", "\approx" so both exact formula & decimal approximation are parsed
     const segments = rhsChunk
       .split(/\s*(?:,|;|\bor\b|\band\b|≈|\\approx|=)\s*/i)
       .map((p) => p.trim())
@@ -1394,7 +1390,10 @@ export function extractClaimedNumericValues(
       const strippedUnits = p
         .replace(/\\(?:text|mathrm)\{[^}]*\}/g, " ")
         .replace(/\([^)]*(?:\\?theta|θ|\bat\b)[^)]*\)/gi, " ")
-        .replace(/\b(?:sq\.?\s*units?|square\s+units?|cubic\s+units?|units?(?:\s*\^?[23]|[²³])?|cm\^?[23]|m\^?[23]|cm[²³]|m[²³])\b/gi, " ")
+        .replace(
+          /\b(?:sq\.?\s*units?|square\s+units?|cubic\s+units?|units?(?:\s*\^?[23]|[²³])?|cm\^?[23]|m\^?[23]|cm[²³]|m[²³])\b/gi,
+          " "
+        )
         .replace(/[.,;]+$/g, "")
         .trim();
       pushVal(evaluateConstantExpression(strippedUnits, constants));
@@ -1446,7 +1445,10 @@ export interface ExtractedEquation {
 function normalizeTrigExprForEval(raw: string): string {
   let s = raw
     .replace(/\$\$?/g, " ")
-    .replace(/\\(?:left|right|big|Big|bigg|Bigg|,|;|!|quad|qquad|displaystyle)/g, " ")
+    .replace(
+      /\\(?:left|right|big|Big|bigg|Bigg|,|;|!|quad|qquad|displaystyle)/g,
+      " "
+    )
     .replace(/\\(?:text|mathrm|mathbf|operatorname)\{([^{}]*)\}/g, " $1 ")
     .replace(/[−–—]/g, "-")
     .replace(/\\cdot|\\times|×/g, "*")
@@ -1465,8 +1467,13 @@ function normalizeTrigExprForEval(raw: string): string {
   // Wrap trig power forms like sin^2(x) or sin^2 x -> (sin(x))^2
   s = s.replace(
     /\b(sin|cos|tan)\s*\^\s*\{?(\d+)\}?\s*(?:\(([^()]+)\)|([a-zA-Z]))/g,
-    (_m, fn: string, pow: string, parenArg: string | undefined, bareArg: string | undefined) =>
-      `(${fn}(${(parenArg ?? bareArg ?? "x").trim()}))^${pow}`
+    (
+      _m,
+      fn: string,
+      pow: string,
+      parenArg: string | undefined,
+      bareArg: string | undefined
+    ) => `(${fn}(${(parenArg ?? bareArg ?? "x").trim()}))^${pow}`
   );
 
   // Wrap bare trig arguments like "sin x", "cos x", "sin 2x" -> "sin(x)", "cos(x)", "sin(2x)"
@@ -1526,7 +1533,10 @@ function verifyNumericalDerivativeMatch(
   samplePoints = [0.25, 0.52, 0.85, 1.18]
 ): { passed: boolean; tested: number; maxRelErr: number | null } {
   const baseFn = compileMathExpression(normalizeTrigExprForEval(baseExpr), "x");
-  const derivFn = compileMathExpression(normalizeTrigExprForEval(derivExpr), "x");
+  const derivFn = compileMathExpression(
+    normalizeTrigExprForEval(derivExpr),
+    "x"
+  );
   if (!baseFn || !derivFn) {
     return { passed: false, tested: 0, maxRelErr: null };
   }
@@ -1588,6 +1598,28 @@ function classifyEquationLhs(lhsRaw: string): ExtractedEquation["kind"] {
   return "other";
 }
 
+function getDependentSymbol(lhsRaw: string): string | null {
+  const cleaned = lhsRaw
+    .replace(/\\(?:text|mathrm|textbf)\{([^{}]*)\}/g, "$1")
+    .replace(/\s+/g, "")
+    .toLowerCase();
+
+  if (!cleaned) return null;
+  if (cleaned === "area") return "a";
+  if (cleaned === "volume") return "v";
+
+  const leibniz =
+    /\\(?:d|t)?frac\{d(?:\^?\{?2\}?|²)?([a-z])\}\{d|d(?:\^?\{?2\}?|²)?([a-z])\/d/.exec(
+      cleaned
+    );
+  if (leibniz) return leibniz[1] || leibniz[2] || null;
+
+  const fnLike = /^([a-z])(?:'{1,2}|\(|$)/.exec(cleaned);
+  if (fnLike) return fnLike[1];
+
+  return null;
+}
+
 function splitLatexLines(block: string): string[] {
   return block
     .replace(/\\begin\{(?:aligned|align\*?|gather\*?)\}/g, "\n")
@@ -1598,7 +1630,9 @@ function splitLatexLines(block: string): string[] {
     .filter(Boolean);
 }
 
-export function extractEquationChain(stepMathLatex: string[]): ExtractedEquation[] {
+export function extractEquationChain(
+  stepMathLatex: string[]
+): ExtractedEquation[] {
   const equations: ExtractedEquation[] = [];
   let lastLhs = "";
   let lastKind: ExtractedEquation["kind"] = "other";
@@ -1606,9 +1640,14 @@ export function extractEquationChain(stepMathLatex: string[]): ExtractedEquation
   stepMathLatex.forEach((block, stepIndex) => {
     for (const line of splitLatexLines(block)) {
       if (!line.includes("=")) continue;
-      // Ignore inequalities (<=, >=, !=)
+      // Strip inline LaTeX text labels and split on inequalities / implications before "="
       const cleaned = line
-        .replace(/\\(?:le|leq|ge|geq|ne|neq|approx|implies|Rightarrow|iff)/g, " ; ")
+        .replace(/\\(?:text|mathrm|textbf)\{[^{}]*\}/g, " ")
+        .replace(
+          /\\(?:le|leq|ge|geq|ne|neq|approx|implies|Rightarrow|iff)/g,
+          " ; "
+        )
+        .replace(/[<>]/g, " ; ")
         .trim();
 
       for (const clause of cleaned.split(";")) {
@@ -1785,25 +1824,6 @@ export function validateConsecutiveMathSteps(input: {
   const primaryVarEqs = equations.filter(
     (e) => e.kind === "primary" && hasVariable(e.rhs)
   );
-  const primaryLhsRoot = (lhs: string) =>
-    lhs
-      .replace(/\$\$?/g, "")
-      .replace(/\\(?:left|right)\b/g, "")
-      .replace(/\\(?:text|mathrm|operatorname)\{([^{}]*)\}/g, "$1")
-      .trim()
-      .match(/^[a-z]+/i)?.[0]
-      .toLowerCase() ?? lhs.trim().toLowerCase();
-  const primaryEqGroups = input.ellipseSpec
-    ? [primaryVarEqs]
-    : Array.from(
-        primaryVarEqs.reduce((groups, eq) => {
-          const root = primaryLhsRoot(eq.lhs);
-          const group = groups.get(root) ?? [];
-          group.push(eq);
-          groups.set(root, group);
-          return groups;
-        }, new Map<string, ExtractedEquation[]>()).values()
-      );
   const firstDerivVarEqs = equations.filter(
     (e) => e.kind === "first_derivative" && hasVariable(e.rhs)
   );
@@ -1818,24 +1838,59 @@ export function validateConsecutiveMathSteps(input: {
 
   const canonicalPrimary = ellipseAnchorExpr ?? primaryVarEqs[0]?.rhs ?? null;
 
-  // 1. Validate EVERY primary equation against the canonical anchor & previous equation
-  if (canonicalPrimary && primaryVarEqs.length > 0) {
-    for (const eqGroup of primaryEqGroups) {
-      const groupAnchor = input.ellipseSpec
-        ? canonicalPrimary
-        : eqGroup[0]?.rhs ?? canonicalPrimary;
+  // Map primary equations by dependent symbol (e.g. "y" vs "a") so line y=... never collides with A(x)=...
+  const primaryBySymbol = new Map<string, string>();
+
+  // 1. Validate primary equations
+  if (input.ellipseSpec && canonicalPrimary && primaryVarEqs.length > 0) {
+    let prevExpr = canonicalPrimary;
+    for (const eq of primaryVarEqs) {
+      const vsPrev = evalExprEquivalenceOnAngles(prevExpr, eq.rhs);
+      const vsAnchor = evalExprEquivalenceOnAngles(canonicalPrimary, eq.rhs);
+      const ok = vsPrev.equivalent && vsAnchor.equivalent;
+
+      checks.push({
+        check: "consecutive_equation_equivalence",
+        passed: ok,
+        detail: ok
+          ? `Verified equivalence: "${eq.raw}" matches canonical expression.`
+          : `FAILED consecutive equivalence: "${eq.raw}" is NOT equivalent to "${prevExpr}" (silent coefficient/sign/identity drift detected).`,
+      });
+
+      if (!ok) {
+        failures.push(
+          `Equation "${eq.raw}" is not mathematically equivalent to previous canonical expression "${prevExpr}". Do NOT change coefficients, signs, or halve/double trig identities (e.g. 80 sin θ cos θ = 40 sin(2θ), never 40 sin θ cos θ = 20 sin(2θ)).`
+        );
+      } else {
+        prevExpr = eq.rhs;
+      }
+    }
+  } else if (!input.ellipseSpec && primaryVarEqs.length > 0) {
+    const grouped = new Map<string, ExtractedEquation[]>();
+    for (const eq of primaryVarEqs) {
+      const sym = getDependentSymbol(eq.lhs) ?? "__other__";
+      const list = grouped.get(sym) ?? [];
+      list.push(eq);
+      grouped.set(sym, list);
+    }
+
+    for (const [sym, groupEqs] of grouped.entries()) {
+      const groupAnchor = groupEqs[0].rhs;
+      if (sym !== "__other__") {
+        primaryBySymbol.set(sym, groupAnchor);
+      }
+
       let prevExpr = groupAnchor;
-      for (const eq of eqGroup) {
+      for (let i = 1; i < groupEqs.length; i++) {
+        const eq = groupEqs[i];
         const vsPrev = evalExprEquivalenceOnAngles(prevExpr, eq.rhs);
         const vsAnchor = evalExprEquivalenceOnAngles(groupAnchor, eq.rhs);
-        if (
-          !input.ellipseSpec &&
-          (vsPrev.tested === 0 || vsAnchor.tested === 0)
-        ) {
+
+        if (vsPrev.tested === 0 || vsAnchor.tested === 0) {
           continue;
         }
-        const ok = vsPrev.equivalent && vsAnchor.equivalent;
 
+        const ok = vsPrev.equivalent && vsAnchor.equivalent;
         checks.push({
           check: "consecutive_equation_equivalence",
           passed: ok,
@@ -1846,7 +1901,7 @@ export function validateConsecutiveMathSteps(input: {
 
         if (!ok) {
           failures.push(
-            `Equation "${eq.raw}" is not mathematically equivalent to previous canonical expression "${prevExpr}". Do NOT change coefficients, signs, or halve/double trig identities (e.g. 80 sin θ cos θ = 40 sin(2θ), never 40 sin θ cos θ = 20 sin(2θ)).`
+            `Equation "${eq.raw}" is not mathematically equivalent to previous canonical expression "${prevExpr}".`
           );
         } else {
           prevExpr = eq.rhs;
@@ -1879,21 +1934,31 @@ export function validateConsecutiveMathSteps(input: {
     }
   }
 
-  // 3. Validate First Derivative equations against canonical primary expression
+  // 3. Validate First Derivative equations against matching primary expression
   let canonicalFirstDeriv: string | null = null;
-  if (canonicalPrimary && firstDerivVarEqs.length > 0) {
+  if (firstDerivVarEqs.length > 0) {
     for (const eq of firstDerivVarEqs) {
-      const res = verifyNumericalDerivativeMatch(canonicalPrimary, eq.rhs, 1);
+      const targetPrimary = input.ellipseSpec
+        ? canonicalPrimary
+        : (() => {
+            const sym = getDependentSymbol(eq.lhs);
+            return sym ? (primaryBySymbol.get(sym) ?? null) : null;
+          })();
+      if (!targetPrimary) continue;
+
+      const res = verifyNumericalDerivativeMatch(targetPrimary, eq.rhs, 1);
+      if (!input.ellipseSpec && res.tested === 0) continue;
+
       checks.push({
         check: "first_derivative_verification",
         passed: res.passed,
         detail: res.passed
-          ? `Verified 1st derivative: "${eq.raw}" matches d/dθ(${canonicalPrimary}).`
-          : `FAILED 1st derivative: "${eq.raw}" does not match d/dθ(${canonicalPrimary}).`,
+          ? `Verified 1st derivative: "${eq.raw}" matches derivative of "${targetPrimary}".`
+          : `FAILED 1st derivative: "${eq.raw}" does not match derivative of "${targetPrimary}".`,
       });
       if (!res.passed) {
         failures.push(
-          `First derivative "${eq.raw}" is incorrect for canonical function "${canonicalPrimary}".`
+          `First derivative "${eq.raw}" is incorrect for canonical function "${targetPrimary}".`
         );
       } else if (!canonicalFirstDeriv) {
         canonicalFirstDeriv = eq.rhs;
@@ -1901,21 +1966,31 @@ export function validateConsecutiveMathSteps(input: {
     }
   }
 
-  // 4. Validate Second Derivative equations against canonical primary expression
+  // 4. Validate Second Derivative equations against matching primary expression
   let canonicalSecondDeriv: string | null = null;
-  if (canonicalPrimary && secondDerivVarEqs.length > 0) {
+  if (secondDerivVarEqs.length > 0) {
     for (const eq of secondDerivVarEqs) {
-      const res = verifyNumericalDerivativeMatch(canonicalPrimary, eq.rhs, 2);
+      const targetPrimary = input.ellipseSpec
+        ? canonicalPrimary
+        : (() => {
+            const sym = getDependentSymbol(eq.lhs);
+            return sym ? (primaryBySymbol.get(sym) ?? null) : null;
+          })();
+      if (!targetPrimary) continue;
+
+      const res = verifyNumericalDerivativeMatch(targetPrimary, eq.rhs, 2);
+      if (!input.ellipseSpec && res.tested === 0) continue;
+
       checks.push({
         check: "second_derivative_verification",
         passed: res.passed,
         detail: res.passed
-          ? `Verified 2nd derivative: "${eq.raw}" matches d²/dθ²(${canonicalPrimary}).`
-          : `FAILED 2nd derivative: "${eq.raw}" does not match d²/dθ²(${canonicalPrimary}).`,
+          ? `Verified 2nd derivative: "${eq.raw}" matches 2nd derivative of "${targetPrimary}".`
+          : `FAILED 2nd derivative: "${eq.raw}" does not match 2nd derivative of "${targetPrimary}".`,
       });
       if (!res.passed) {
         failures.push(
-          `Second derivative "${eq.raw}" is incorrect for canonical function "${canonicalPrimary}".`
+          `Second derivative "${eq.raw}" is incorrect for canonical function "${targetPrimary}".`
         );
       } else if (!canonicalSecondDeriv) {
         canonicalSecondDeriv = eq.rhs;
@@ -1924,7 +1999,11 @@ export function validateConsecutiveMathSteps(input: {
   }
 
   // 5. Narration / Subtitle vs Canonical Board Equation Sync Check
-  if (input.ellipseSpec && input.stepNarrations && input.stepNarrations.length > 0) {
+  if (
+    input.ellipseSpec &&
+    input.stepNarrations &&
+    input.stepNarrations.length > 0
+  ) {
     const narrationCombined = input.stepNarrations.join("\n");
     const expectedDouble = input.ellipseSpec.doubleAngleCoeff;
     const expectedFirst = input.ellipseSpec.firstDerivCoeff;
@@ -1959,7 +2038,10 @@ export function validateConsecutiveMathSteps(input: {
     );
     for (const m of badCos2Matches) {
       const coeff = Number(m[1]);
-      if (Number.isFinite(coeff) && Math.abs(coeff - expectedFirst) > 1e-6) {
+      if (
+        Number.isFinite(coeff) &&
+        Math.abs(coeff - expectedFirst) > 1e-6
+      ) {
         const msg = `Narration/subtitle derivative mismatch: spoke "${m[0]}" instead of canonical ${expectedFirst} cos(2θ).`;
         checks.push({
           check: "canonical_narration_sync",
@@ -2052,7 +2134,9 @@ export function validateMathSolution(
 
     const bestErr =
       claimedValues.length > 0
-        ? Math.min(...claimedValues.map((v) => Math.abs(v - ellipseSpec.maxArea)))
+        ? Math.min(
+            ...claimedValues.map((v) => Math.abs(v - ellipseSpec.maxArea))
+          )
         : null;
     const finalMatches = bestErr !== null && bestErr < 1e-3;
 
@@ -2212,7 +2296,6 @@ export function validateMathSolution(
       return res.value - parsed.targetVal;
     };
 
-    // Independently solve for all real roots in [-15, 15]
     const computedRoots = findAllRealRoots(residualFn, -15, 15, 300);
     const computedAnswerStr =
       computedRoots.length > 0
@@ -2233,7 +2316,8 @@ export function validateMathSolution(
     if (!claimedRaw) {
       return {
         status: "failed_validation",
-        summary: "No final answer was provided to validate against the integral.",
+        summary:
+          "No final answer was provided to validate against the integral.",
         problemType: parsed.kind,
         claimedAnswer: null,
         computedAnswer: computedAnswerStr,
@@ -2274,7 +2358,6 @@ export function validateMathSolution(
       };
     }
 
-    // Substitute EVERY claimed root directly back into the ORIGINAL integral
     let maxSubError = 0;
     let allClaimedValid = true;
     for (const cVal of claimedVals) {
@@ -2301,7 +2384,6 @@ export function validateMathSolution(
       });
     }
 
-    // Check completeness: did claimed solution miss any real root?
     const missingRoots = computedRoots.filter(
       (r) => !claimedVals.some((c) => Math.abs(c - r) < 1e-3)
     );
@@ -2409,7 +2491,11 @@ export function validateMathSolution(
       };
     }
 
-    const claimedVals = extractClaimedNumericValues(claimedRaw, combinedSteps, "I");
+    const claimedVals = extractClaimedNumericValues(
+      claimedRaw,
+      combinedSteps,
+      "I"
+    );
     if (claimedVals.length === 0) {
       return {
         status: "needs_review",
@@ -2734,7 +2820,8 @@ export function validatePracticeMcq(
   const optionNumericValues: Array<number | null> = [];
   for (let i = 0; i < mcq.options.length; i++) {
     const opt = mcq.options[i].trim();
-    const normKey = normalizeMathExpression(opt).toLowerCase() || opt.toLowerCase();
+    const normKey =
+      normalizeMathExpression(opt).toLowerCase() || opt.toLowerCase();
     if (seenText.has(normKey)) {
       issues.push(`Duplicate option detected at index ${i}: "${opt}".`);
     }
@@ -2775,7 +2862,6 @@ export function validatePracticeMcq(
   }
 
   if (matchingOptionIndices.length === 0) {
-    // Only fail if all options were numerically evaluable (so we are sure none is correct)
     const allNumeric = optionNumericValues.every((v) => v !== null);
     if (allNumeric) {
       issues.push(
