@@ -1807,7 +1807,8 @@ export function validateConsecutiveMathSteps(input: {
     ? primaryVarEqs.filter(
         (e) =>
           getDependentSymbol(e.lhs) === "a" &&
-          /\\theta|θ|\b(?:sin|cos)\b/i.test(e.rhs)
+          (/\\?sin/i.test(e.rhs) && /\\?cos/i.test(e.rhs) ||
+            /\\?sin\s*\(\s*2/i.test(e.rhs))
       )
     : [];
   const ellipseFirstDerivEqs = input.ellipseSpec

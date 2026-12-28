@@ -712,14 +712,17 @@ function extractNumericClaimsFromAnswer(
     if (!values.some((e) => Math.abs(e - v) < 1e-4)) values.push(v);
   };
 
-  // 1. Evaluate delimited LaTeX spans directly (e.g. $\frac{3}{\sqrt{2}}$, $16\pi$)
-  const mathSpans = raw.matchAll(/\$\$([\s\S]+?)\$\$|\$([^$]+)\$/g);
-  for (const m of mathSpans) {
-    const span = (m[1] ?? m[2] ?? "").trim();
-    for (const seg of span.split(/(?:=|\bor\b|,|;)/i)) {
-      push(evalConstExpr(seg.trim()));
-    }
+  // 1. Evaluate delimited LaTeX spans directly (strip \text{...} units first)
+const mathSpans = raw.matchAll(/\$\$([\s\S]+?)\$\$|\$([^$]+)\$/g);
+for (const m of mathSpans) {
+  const span = (m[1] ?? m[2] ?? "")
+    .replace(/\\(?:text|mathrm)\{[^{}]*\}/g, " ")
+    .replace(/\^\s*\{?\s*[23]\s*\}?(?=\s*$)/g, "")
+    .trim();
+  for (const seg of span.split(/(?:=|\bor\b|,|;)/i)) {
+    push(evalConstExpr(seg.trim()));
   }
+}
 
   const cleaned = raw
     .replace(/\$\$?/g, " ")
@@ -1034,7 +1037,8 @@ export function evaluateMathLessonQa(input: MathQaInput): MathQaReport {
   if (
     primaryObjective &&
     criticalCandidates.length > 0 &&
-    optimizationSense !== "none"
+    optimizationSense !== "none" &&
+    !isUnbounded
   ) {
     const nonZeroCriticals = criticalCandidates.filter((c) => Math.abs(c) > 1e-7);
     const pool =
