@@ -348,7 +348,6 @@ function callFunc(name: string, v: number): number {
     case "cos":
       return Math.cos(v);
     case "tan": {
-      // Guard exact poles at pi/2 + k*pi
       const c = Math.cos(v);
       return Math.abs(c) < 1e-13 ? NaN : Math.sin(v) / c;
     }
@@ -392,8 +391,6 @@ function callFunc(name: string, v: number): number {
     case "ln":
       return v <= 0 ? NaN : Math.log(v);
     case "log":
-      // In Indian Class 11-12 NCERT calculus, log(x) defaults to natural log when base omitted;
-      // use log10 explicitly when base 10 is written.
       return v <= 0 ? NaN : Math.log(v);
     case "log10":
       return v <= 0 ? NaN : Math.log10(v);
@@ -429,7 +426,6 @@ export function compileMathExpression(
   const tokens = tokenize(normalized, lowerVar, new Set(constMap.keys()));
   if (tokens.length === 0) return null;
 
-  // Reject unknown identifiers so garbage text does not compile as a math expression
   for (const tok of tokens) {
     if (tok.type === "id") {
       const ok =
@@ -494,7 +490,6 @@ export function compileMathExpression(
         pos += 1;
         const exp = parseUnary();
         if (base < 0 && !Number.isInteger(exp)) {
-          // Allow real odd-denominator rational powers like (-8)^(1/3)
           const inv = 1 / exp;
           const roundedInv = Math.round(inv);
           if (
@@ -549,7 +544,6 @@ export function compileMathExpression(
     }
   };
 
-  // Sanity check that expression evaluates on at least one real point
   const testPts = [-2.3, -0.7, 0.25, 0.7, 1.3, 2.1, 4.5, 10.2];
   return testPts.some((p) => Number.isFinite(fn(p))) ? fn : null;
 }
@@ -573,7 +567,6 @@ export function evaluateConstantExpression(
 // HIGH-PRECISION ADAPTIVE GAUSS-LEGENDRE QUADRATURE (IMPROPER & SINGULARITY SAFE)
 // ============================================================================
 
-// 8-point Gauss-Legendre nodes & weights on [-1, 1] (open rule: never hits endpoints)
 const GL8_X = [
   -0.9602898564975363, -0.7966664774136267, -0.525532409916329,
   -0.1834346424956498, 0.1834346424956498, 0.525532409916329,
@@ -656,7 +649,6 @@ export function evaluateDefiniteIntegralRigorous(
     };
   }
 
-  // Handle reversed limits via ∫_a^b f = -∫_b^a f
   if (a > b) {
     const rev = evaluateDefiniteIntegralRigorous(fn, b, a, tol);
     return {
@@ -665,7 +657,6 @@ export function evaluateDefiniteIntegralRigorous(
     };
   }
 
-  // Handle semi-infinite upper bound: ∫_a^∞ f(t) dt via t = a + tan(θ), θ ∈ [0, π/2)
   if (!Number.isFinite(b) && b > 0) {
     const transformed: CompiledMathFn = (theta) => {
       const c = Math.cos(theta);
@@ -703,12 +694,10 @@ export function evaluateDefiniteIntegralRigorous(
     };
   }
 
-  // Handle semi-infinite lower bound: ∫_{-∞}^b f(t) dt = ∫_{-b}^∞ f(-u) du
   if (!Number.isFinite(a) && a < 0) {
     return evaluateDefiniteIntegralRigorous((u) => fn(-u), -b, Infinity, tol);
   }
 
-  // Detect interior singularities by scanning sample points
   const singularities: number[] = [];
   const probeCount = 96;
   const hProbe = (b - a) / probeCount;
@@ -729,12 +718,10 @@ export function evaluateDefiniteIntegralRigorous(
     };
   }
 
-  // Check endpoint singularities (e.g., 1/sqrt(x) at x=0 or ln(x) at x=0)
   const leftBad = !Number.isFinite(fn(a)) || Math.abs(fn(a)) > 1e7;
   const rightBad = !Number.isFinite(fn(b)) || Math.abs(fn(b)) > 1e7;
 
   if (leftBad && !rightBad) {
-    // Power substitution x = a + (b - a) u^2, dx = 2(b - a) u du
     const span = b - a;
     const subFn: CompiledMathFn = (u) => {
       const y = fn(a + span * u * u);
@@ -784,7 +771,6 @@ export function evaluateDefiniteIntegralRigorous(
     };
   }
 
-  // Split into 8 base panels so oscillatory or peaked integrands are never missed
   const panels = 8;
   const step = (b - a) / panels;
   let total = 0;
@@ -824,7 +810,6 @@ export function evaluateDefiniteIntegralRigorous(
   };
 }
 
-// Backward-compatible export used by graph / plot helpers
 export function estimateDefiniteIntegral(
   fn: CompiledMathFn,
   a: number,
@@ -844,7 +829,6 @@ export function numericalDerivative(
   x: number,
   h = 1e-5
 ): number | null {
-  // 4th-order central difference (Richardson-like accuracy)
   const f1 = fn(x + h);
   const f_1 = fn(x - h);
   const f2 = fn(x + 2 * h);
@@ -872,7 +856,6 @@ export function verifyAntiderivative(
   maxError: number | null;
   detail: string;
 } {
-  // Strip trailing "+ C" or "+ c" integration constant
   const cleanF = antiderivativeExpr
     .trim()
     .replace(/\s*\+\s*[cCkK]\s*$/, "")
@@ -1000,7 +983,6 @@ export function findAllRealRoots(
 
   const pushRoot = (r: number) => {
     if (!Number.isFinite(r)) return;
-    // Verify original function actually vanishes at r (guards poles / jump discontinuities!)
     const val = fn(r);
     if (!Number.isFinite(val) || Math.abs(val) > 1e-4) return;
     if (!roots.some((existing) => Math.abs(existing - r) < 1e-4)) {
@@ -1022,7 +1004,6 @@ export function findAllRealRoots(
       if (r !== null) pushRoot(r);
     }
 
-    // Check local minimum of |fn| for touching (even-multiplicity) roots like (x - 2)^2 = 0
     if (i >= 2) {
       const xPrev2 = minX + (i - 2) * step;
       const yPrev2 = fn(xPrev2);
@@ -1143,7 +1124,6 @@ export function parseMathProblem(rawProblem: string): ParsedMathProblem | null {
     .replace(/\$/g, " ")
     .trim();
 
-  // 1. Definite integral or integral equation: \int_{a}^{b} f(t) dt [= C]
   const intIdx = pre.indexOf("\\int");
   if (intIdx !== -1) {
     let pos = intIdx + 4;
@@ -1179,7 +1159,6 @@ export function parseMathProblem(rawProblem: string): ParsedMathProblem | null {
         const loNum = evaluateConstantExpression(lowerRaw);
         const hiNum = evaluateConstantExpression(upperRaw);
 
-        // Integral equation: ... dt = <target>
         const eqMatch = /^=\s*([^\n.;?]+)/.exec(tail);
         if (eqMatch) {
           const targetRaw = eqMatch[1]
@@ -1219,7 +1198,6 @@ export function parseMathProblem(rawProblem: string): ParsedMathProblem | null {
           }
         }
 
-        // Plain definite integral evaluation
         if (loNum !== null && hiNum !== null) {
           return {
             kind: "definite_integral",
@@ -1235,7 +1213,6 @@ export function parseMathProblem(rawProblem: string): ParsedMathProblem | null {
     }
   }
 
-  // 2. Algebraic / transcendental equation in one variable (e.g., Solve sqrt(x+2) = x)
   const strippedPrompt = pre
     .replace(
       /^(?:find\s+all\s+real\s+values?\s+of\s+[a-zA-Z]\s+(?:satisfying|such\s+that|for\s+which)|solve(?:\s+for\s+[a-zA-Z])?|find\s+[a-zA-Z]\s+(?:if|when|such\s+that))\s*:?\s*/i,
@@ -1282,7 +1259,6 @@ export function parseMathProblem(rawProblem: string): ParsedMathProblem | null {
     }
   }
 
-  // 3. Direct constant evaluation (e.g. "Evaluate sin^{-1}(sin(2\pi/3))")
   const evalPrompt = pre
     .replace(
       /^(?:evaluate|find\s+the\s+(?:principal\s+)?value\s+of|calculate|compute|simplify)\s*:?\s*/i,
@@ -1343,7 +1319,6 @@ export function extractClaimedNumericValues(
     }
   };
 
-  // Handle explicit ± patterns like x = ± 2 or ±\sqrt{2}
   const pmRegex = /(?:\\pm|±)\s*([^,;\n\s)]+(?:\([^)]*\))?)/g;
   let pmMatch: RegExpExecArray | null;
   while ((pmMatch = pmRegex.exec(pre)) !== null) {
@@ -1354,7 +1329,6 @@ export function extractClaimedNumericValues(
     }
   }
 
-  // Handle explicit variable assignments: x = ..., x ≈ ..., x \approx ...
   const varRe = new RegExp(
     `\\b${targetVar}\\s*(?:=|≈|\\\\approx)\\s*([^;\\n]+)`,
     "gi"
@@ -1377,7 +1351,6 @@ export function extractClaimedNumericValues(
     }
   }
 
-  // Fallback: evaluate whole string or comma/or-separated constant pieces
   if (values.length === 0) {
     const cleanedWhole = pre
       .replace(/^(?:answer|ans|value|result)\s*[:=]\s*/i, "")
@@ -1420,13 +1393,13 @@ export interface ParsedEllipseOptimization {
   kind: "ellipse_inscribed_rectangle";
   a: number;
   b: number;
-  widthCoeff: number; // 2a (e.g. 10)
-  heightCoeff: number; // 2b (e.g. 8)
-  productCoeff: number; // 4ab (e.g. 80)
-  doubleAngleCoeff: number; // 2ab (e.g. 40)
-  firstDerivCoeff: number; // 4ab (e.g. 80)
-  secondDerivCoeff: number; // -8ab (e.g. -160)
-  maxArea: number; // 2ab (e.g. 40)
+  widthCoeff: number;
+  heightCoeff: number;
+  productCoeff: number;
+  doubleAngleCoeff: number;
+  firstDerivCoeff: number;
+  secondDerivCoeff: number;
+  maxArea: number;
 }
 
 export interface ExtractedEquation {
@@ -1458,13 +1431,11 @@ function normalizeTrigExprForEval(raw: string): string {
     .replace(/\s+/g, " ")
     .trim();
 
-  // Strip trailing punctuation / units / annotations like "(maximum)" or "sq units"
   s = s
     .replace(/\b(?:sq\.?\s*units?|square\s+units?|units?\^?2?)\b.*$/i, "")
     .replace(/[,.;:]+$/g, "")
     .trim();
 
-  // Wrap trig power forms like sin^2(x) or sin^2 x -> (sin(x))^2
   s = s.replace(
     /\b(sin|cos|tan)\s*\^\s*\{?(\d+)\}?\s*(?:\(([^()]+)\)|([a-zA-Z]))/g,
     (
@@ -1476,13 +1447,11 @@ function normalizeTrigExprForEval(raw: string): string {
     ) => `(${fn}(${(parenArg ?? bareArg ?? "x").trim()}))^${pow}`
   );
 
-  // Wrap bare trig arguments like "sin x", "cos x", "sin 2x" -> "sin(x)", "cos(x)", "sin(2x)"
   s = s.replace(
     /\b(sin|cos|tan)\s+(\d*\s*x)\b/g,
     (_m, fn: string, arg: string) => `${fn}(${arg.replace(/\s+/g, "")})`
   );
 
-  // Insert explicit multiplication for implicit products: 80 sin(x), 2x, (10 cos(x))(8 sin(x))
   s = s
     .replace(/\s*\(\s*/g, "(")
     .replace(/\s*\)\s*/g, ")")
@@ -1581,9 +1550,11 @@ function classifyEquationLhs(lhsRaw: string): ExtractedEquation["kind"] {
   ) {
     return "first_derivative";
   }
+  // Only named objective functions are "primary" — bare "y" is intentionally excluded
+  // because geometry/area problems reuse "y = ..." for multiple distinct lines and curves.
   if (
-    /^(?:a|area|a\s*\(\\?theta\)|a\s*\(θ\)|a\s*\(x\)|f\s*\(x\)|y)$/i.test(
-      lhs.replace(/\\(?:text|mathrm)\{([^{}]+)\}/g, "$1").trim()
+    /^(?:a|area|a\s*\(\\?theta\)|a\s*\(θ\)|a\s*\(x\)|v\s*\(x\)|f\s*\(x\))$/i.test(
+      lhs.replace(/\\(?:text|mathrm|textbf)\{([^{}]+)\}/g, "$1").trim()
     )
   ) {
     return "primary";
@@ -1640,7 +1611,6 @@ export function extractEquationChain(
   stepMathLatex.forEach((block, stepIndex) => {
     for (const line of splitLatexLines(block)) {
       if (!line.includes("=")) continue;
-      // Strip inline LaTeX text labels and split on inequalities / implications before "="
       const cleaned = line
         .replace(/\\(?:text|mathrm|textbf)\{[^{}]*\}/g, " ")
         .replace(
@@ -1657,7 +1627,6 @@ export function extractEquationChain(
           .map((p) => p.trim())
           .filter(Boolean);
 
-        // Continuation line starting with "= expr" inside an aligned derivation
         if (clause.trim().startsWith("=") && parts.length >= 1 && lastLhs) {
           for (const rhs of parts) {
             equations.push({
@@ -1679,7 +1648,6 @@ export function extractEquationChain(
           lastKind = kind;
         }
 
-        // Handle chained equalities like "Area = (10 cos θ)(8 sin θ) = 80 sin θ cos θ = 40 sin(2θ)"
         for (let i = 1; i < parts.length; i++) {
           const rhs = parts[i];
           const isSettingZero = /^0(?:\.0+)?$/.test(rhs.replace(/\s+/g, ""));
@@ -1719,7 +1687,6 @@ export function parseEllipseOptimizationProblem(
   let a: number | null = null;
   let b: number | null = null;
 
-  // Pattern 1: x^2 / 25 + y^2 / 16 = 1 or \frac{x^2}{25} + \frac{y^2}{16} = 1
   const stdMatch =
     combined.match(
       /\\frac\s*\{\s*x\^2\s*\}\s*\{\s*(\d+(?:\.\d+)?)\s*\}\s*\+\s*\\frac\s*\{\s*y\^2\s*\}\s*\{\s*(\d+(?:\.\d+)?)\s*\}\s*=\s*1/i
@@ -1737,7 +1704,6 @@ export function parseEllipseOptimizationProblem(
     }
   }
 
-  // Pattern 2: 16x^2 + 25y^2 = 400
   if (a === null || b === null) {
     const genMatch = combined.match(
       /(\d+(?:\.\d+)?)\s*x\^2\s*\+\s*(\d+(?:\.\d+)?)\s*y\^2\s*=\s*(\d+(?:\.\d+)?)/i
@@ -1753,7 +1719,6 @@ export function parseEllipseOptimizationProblem(
     }
   }
 
-  // Pattern 3: Explicit (10 cos θ)(8 sin θ)
   if (a === null || b === null) {
     const prodMatch = combined.match(
       /\(\s*(\d+(?:\.\d+)?)\s*\\?cos\s*(?:\\theta|θ)\s*\)\s*\*?\s*\(\s*(\d+(?:\.\d+)?)\s*\\?sin\s*(?:\\theta|θ)\s*\)/i
@@ -1768,7 +1733,6 @@ export function parseEllipseOptimizationProblem(
     }
   }
 
-  // Pattern 4: Explicit semi-axes a = 5, b = 4
   if (a === null || b === null) {
     const aMatch = combined.match(/\ba\s*=\s*(\d+(?:\.\d+)?)\b/);
     const bMatch = combined.match(/\bb\s*=\s*(\d+(?:\.\d+)?)\b/);
@@ -1831,20 +1795,30 @@ export function validateConsecutiveMathSteps(input: {
     (e) => e.kind === "second_derivative" && hasVariable(e.rhs)
   );
 
-  // If ellipse spec is known, anchor canonical primary to the exact geometry (2a cos θ)(2b sin θ)
+  // In ellipse optimization mode, audit ONLY Area ("a") equations & derivatives —
+  // never coordinate equations like x = 5 cos θ, y = 4 sin θ, or dy/dθ.
+  const ellipsePrimaryEqs = input.ellipseSpec
+    ? primaryVarEqs.filter((e) => getDependentSymbol(e.lhs) === "a")
+    : [];
+  const ellipseFirstDerivEqs = input.ellipseSpec
+    ? firstDerivVarEqs.filter((e) => getDependentSymbol(e.lhs) === "a")
+    : [];
+  const ellipseSecondDerivEqs = input.ellipseSpec
+    ? secondDerivVarEqs.filter((e) => getDependentSymbol(e.lhs) === "a")
+    : [];
+
   const ellipseAnchorExpr = input.ellipseSpec
     ? `(${input.ellipseSpec.widthCoeff} \\cos \\theta)(${input.ellipseSpec.heightCoeff} \\sin \\theta)`
     : null;
 
   const canonicalPrimary = ellipseAnchorExpr ?? primaryVarEqs[0]?.rhs ?? null;
 
-  // Map primary equations by dependent symbol (e.g. "y" vs "a") so line y=... never collides with A(x)=...
   const primaryBySymbol = new Map<string, string>();
 
   // 1. Validate primary equations
-  if (input.ellipseSpec && canonicalPrimary && primaryVarEqs.length > 0) {
+  if (input.ellipseSpec && canonicalPrimary && ellipsePrimaryEqs.length > 0) {
     let prevExpr = canonicalPrimary;
-    for (const eq of primaryVarEqs) {
+    for (const eq of ellipsePrimaryEqs) {
       const vsPrev = evalExprEquivalenceOnAngles(prevExpr, eq.rhs);
       const vsAnchor = evalExprEquivalenceOnAngles(canonicalPrimary, eq.rhs);
       const ok = vsPrev.equivalent && vsAnchor.equivalent;
@@ -1910,7 +1884,7 @@ export function validateConsecutiveMathSteps(input: {
     }
   }
 
-  // 2. Explicitly detect any standalone "40 sin θ cos θ = 20 sin(2θ)" drift inside steps or narration when ellipse productCoeff = 80
+  // 2. Explicitly detect any standalone halved trig drift on ellipse problems
   const allStepText = [
     ...input.stepMathLatex,
     ...(input.stepNarrations ?? []),
@@ -1936,8 +1910,12 @@ export function validateConsecutiveMathSteps(input: {
 
   // 3. Validate First Derivative equations against matching primary expression
   let canonicalFirstDeriv: string | null = null;
-  if (firstDerivVarEqs.length > 0) {
-    for (const eq of firstDerivVarEqs) {
+  const activeFirstDerivs = input.ellipseSpec
+    ? ellipseFirstDerivEqs
+    : firstDerivVarEqs;
+
+  if (activeFirstDerivs.length > 0) {
+    for (const eq of activeFirstDerivs) {
       const targetPrimary = input.ellipseSpec
         ? canonicalPrimary
         : (() => {
@@ -1968,8 +1946,12 @@ export function validateConsecutiveMathSteps(input: {
 
   // 4. Validate Second Derivative equations against matching primary expression
   let canonicalSecondDeriv: string | null = null;
-  if (secondDerivVarEqs.length > 0) {
-    for (const eq of secondDerivVarEqs) {
+  const activeSecondDerivs = input.ellipseSpec
+    ? ellipseSecondDerivEqs
+    : secondDerivVarEqs;
+
+  if (activeSecondDerivs.length > 0) {
+    for (const eq of activeSecondDerivs) {
       const targetPrimary = input.ellipseSpec
         ? canonicalPrimary
         : (() => {
@@ -2069,7 +2051,6 @@ function checkSubstitutionDomainWarnings(
   const warnings: string[] = [];
   const lower = combinedStepsText.toLowerCase();
 
-  // Guard u = t - 1/t or dividing by t^2 across t = 0 without noting improper limit / split
   const usesReciprocalSub =
     /t\s*-\s*(?:1\/t|\\frac\{1\}\{t\})|divide[^.\n]{0,40}t\^2/i.test(
       combinedStepsText
@@ -2115,7 +2096,6 @@ export function validateMathSolution(
   const checks: MathCheckItem[] = [];
   const warnings: string[] = [];
 
-  // Always run consecutive-equation & derivative equivalence audit when steps exist
   const stepAudit = validateConsecutiveMathSteps({
     stepMathLatex: stepLatex,
     stepNarrations,
@@ -2247,7 +2227,7 @@ export function validateMathSolution(
   warnings.push(...checkSubstitutionDomainWarnings(parsed, combinedSteps));
 
   // -------------------------------------------------------------------------
-  // CASE 1: INTEGRAL EQUATION  ∫_a^x f(t) dt = C  (includes reference problem)
+  // CASE 1: INTEGRAL EQUATION  ∫_a^x f(t) dt = C
   // -------------------------------------------------------------------------
   if (parsed.kind === "integral_equation") {
     const integrandFn = compileMathExpression(
@@ -2693,7 +2673,7 @@ export function validateMathSolution(
   }
 
   // -------------------------------------------------------------------------
-  // CASE 4: CONSTANT EXPRESSION EVALUATION (includes inverse trig branches)
+  // CASE 4: CONSTANT EXPRESSION EVALUATION
   // -------------------------------------------------------------------------
   const expected = evaluateConstantExpression(parsed.expression);
   if (expected === null || !Number.isFinite(expected)) {
@@ -2815,7 +2795,6 @@ export function validatePracticeMcq(
     issues.push("answerIndex is out of range.");
   }
 
-  // Check duplicate options (both textually and numerically when options are math values)
   const seenText = new Set<string>();
   const optionNumericValues: Array<number | null> = [];
   for (let i = 0; i < mcq.options.length; i++) {
@@ -2831,7 +2810,6 @@ export function validatePracticeMcq(
     optionNumericValues.push(vals.length === 1 ? vals[0] : null);
   }
 
-  // Check consistent LaTeX delimiters
   if (
     !hasBalancedMathDelimiters(mcq.question) ||
     !hasBalancedMathDelimiters(mcq.explanation) ||
@@ -2844,7 +2822,6 @@ export function validatePracticeMcq(
     return { valid: false, status: "failed_validation", issues };
   }
 
-  // Independent mathematical answer-key check if the question is parseable
   const parsed = parseMathProblem(mcq.question);
   if (!parsed) {
     return { valid: true, status: "needs_review", issues: [] };

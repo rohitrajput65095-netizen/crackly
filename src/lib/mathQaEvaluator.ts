@@ -526,6 +526,15 @@ function detectOptimizationSense(
   prompt: string
 ): "max" | "min" | "both" | "none" {
   const low = prompt.toLowerCase();
+
+  // LPP (corner-point method) and 3D vector geometry (shortest distance between skew lines)
+  // are NOT calculus differentiation problems.
+  const isNonCalculusOpt =
+    /\b(linear\s+programming|lpp|feasible\s+region|subject\s+to|corner\s+points?|skew\s+lines|shortest\s+distance\s+between|3d|three[-\s]?dimensional)\b/i.test(
+      low
+    );
+  if (isNonCalculusOpt) return "none";
+
   const hasMax =
     /\b(maximi[sz]e|maximum|largest|greatest|max\s+area|max\s+volume|maximum\s+kab)\b/i.test(
       low
@@ -582,7 +591,6 @@ function extractObjectiveCandidates(
   const seen = new Set<string>();
 
   for (const line of lines) {
-    // Split inline derivative/implication clauses even if they appear on the same line
     const segments = line
       .split(
         /(?:,\s*|\s+)(?=(?:\\d?t?frac\s*\{\s*d\^?\{?2\}?\s*[A-Za-z]|d\^?\{?2\}?\s*[A-Za-z]\s*\/\s*d|[A-Za-z]\s*'|\\Rightarrow|\\implies|\\therefore))/i
@@ -595,7 +603,6 @@ function extractObjectiveCandidates(
       if (eqIdx === -1) continue;
 
       const lhsPart = seg.slice(0, eqIdx).trim();
-      // Skip only when the LHS itself is a derivative expression
       if (
         /[A-Za-z]\s*'|\\d?t?frac\s*\{\s*d\^?\{?2\}?\s*[A-Za-z]|d\^?\{?2\}?\s*[A-Za-z]\s*\/\s*d/i.test(
           lhsPart
@@ -694,10 +701,6 @@ function extractNumericClaimsFromAnswer(
   raw: string | null | undefined
 ): number[] {
   if (!raw || !raw.trim()) return [];
-  const cleaned = raw
-    .replace(/\$\$?/g, " ")
-    .replace(/\\(?:text|mathrm)\{([^{}]*)\}/g, " $1 ")
-    .replace(/[\u2212\u2013\u2014]/g, "-");
 
   const values: number[] = [];
   const push = (v: number | null) => {
@@ -705,15 +708,31 @@ function extractNumericClaimsFromAnswer(
     if (!values.some((e) => Math.abs(e - v) < 1e-4)) values.push(v);
   };
 
+  // 1. Evaluate delimited LaTeX spans directly (e.g. $\frac{3}{\sqrt{2}}$, $16\pi$)
+  const mathSpans = raw.matchAll(/\$\$([\s\S]+?)\$\$|\$([^$]+)\$/g);
+  for (const m of mathSpans) {
+    const span = (m[1] ?? m[2] ?? "").trim();
+    for (const seg of span.split(/(?:=|\bor\b|,|;)/i)) {
+      push(evalConstExpr(seg.trim()));
+    }
+  }
+
+  const cleaned = raw
+    .replace(/\$\$?/g, " ")
+    .replace(/\\(?:text|mathrm)\{([^{}]*)\}/g, " $1 ")
+    .replace(/[\u2212\u2013\u2014]/g, "-");
+
+  // 2. Explicit "= <expr>" or "is <expr>" chunks (stopping before "or" / units)
   const eqMatches = cleaned.matchAll(
-    /(?:=|is\s+|:)\s*([^,;.\n]+?)(?=(?:\s*(?:sq\.?\s*units?|square\s+units?|cubic\s+units?|cm\^?[23]?|m\^?[23]?|units?|\bat\b|\bwhen\b|\bfor\b|\bwith\b)|[,;\n]|$))/gi
+    /(?:=|is\s+|:)\s*([^,;.\n]+?)(?=(?:\s*(?:sq\.?\s*units?|square\s+units?|cubic\s+units?|cm\^?[23]?|m\^?[23]?|units?|\bor\b|\bat\b|\bwhen\b|\bfor\b|\bwith\b)|[,;\n]|$))/gi
   );
   for (const m of eqMatches) {
     push(evalConstExpr(m[1].trim()));
   }
 
+  // 3. Fallback tokens: nested \frac{...}{...}, plain fractions like 4/3, pi/sqrt terms, bare numbers
   const tokenMatches = cleaned.matchAll(
-    /(?:\\d?t?frac\{[^{}]+\}\{[^{}]+\}(?:\s*\*?\s*(?:\\pi|π|\\sqrt\{[^{}]+\}))?|\d+(?:\.\d+)?\s*(?:\\pi|π|\\sqrt\{[^{}]+\})|-?\d+(?:\.\d+)?)/g
+    /(?:\\d?t?frac\{(?:[^{}]|\{[^{}]*\})+\}\{(?:[^{}]|\{[^{}]*\})+\}(?:\s*\*?\s*(?:\\pi|π|\\sqrt\{[^{}]+\}))?|-?\d+(?:\.\d+)?\s*\/\s*-?\d+(?:\.\d+)?|\d+(?:\.\d+)?\s*(?:\\pi|π|\\sqrt\{[^{}]+\})|-?\d+(?:\.\d+)?)/g
   );
   for (const m of tokenMatches) {
     push(evalConstExpr(m[0].trim()));
@@ -931,7 +950,7 @@ export function evaluateMathLessonQa(input: MathQaInput): MathQaReport {
       );
     }
 
-    if (optimizationSense !== "none") {
+    if (optimizationSense !== "none" && !isUnbounded) {
       const hasFirstDeriv =
         /\\frac\s*\{\s*d[A-Za-z]\s*\}\s*\{\s*d|[A-Za-z]\s*'\s*\(|derivative|differentiate/i.test(
           allStepText
