@@ -6,7 +6,9 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test:math-qa": "node --test tests/mathQaEvaluator.test.mjs tests/geometryOptimizerGuard.test.mjs tests/problemGuard.test.mjs tests/lessonContract.test.mjs tests/visualGate.test.mjs tests/goldenMatrix.test.mjs",
+    "qa:math": "node scripts/run-math-qa.mjs"
   },
   "dependencies": {
     "@google/genai": "^3.11.1",

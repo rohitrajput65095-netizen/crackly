@@ -1,0 +1,453 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { evaluateMathLessonQa } from "../src/lib/mathQaEvaluator.ts";
+import { analyzeProblem } from "../src/lib/problemGuard.ts";
+import { validateInscribedTriangleRectangle } from "../src/lib/geometryOptimizerGuard.ts";
+import {
+  validateMathSolution,
+  validatePracticeMcq,
+} from "../src/lib/mathEval.ts";
+import { CLASS12_MATH_BENCHMARK } from "./fixtures/class12MathBenchmark.mjs";
+
+const GUARDS = {
+  analyzeProblem,
+  validateMathSolution,
+  validateInscribedTriangleRectangle,
+  validatePracticeMcq,
+};
+
+function makeLesson(overrides = {}) {
+  return {
+    mode: "problem",
+    title: "Test Math Lesson",
+    subject: "Mathematics",
+    classLevel: 12,
+    summary: "Step-by-step math optimization lesson.",
+    problemStatement: null,
+    conceptIntuition: "Set up geometry carefully before differentiating.",
+    givenData: [],
+    finalAnswer: null,
+    verificationNote: null,
+    mathVerification: null,
+    needsDiagram: false,
+    diagramTitle: null,
+    diagramSearchQuery: null,
+    diagramPrompt: null,
+    diagramLabels: [],
+    diagramBlueprint: null,
+    visualSpec: null,
+    steps: [],
+    workedExample: null,
+    examNotes: {
+      coreDefinition: "Express objective in one variable, differentiate, verify.",
+      flowSummary: ["Setup", "Objective", "Differentiate", "Verify"],
+      examAnswer: null,
+      keyFormulas: [],
+      comparisonTitle: null,
+      comparisonHeaders: [],
+      comparisonRows: [],
+      commonMistakes: ["Mixing global and offset variables"],
+      memoryTrick: null,
+      boardExamTip: "Check second derivative sign.",
+    },
+    keyTerms: [],
+    quickChecks: [],
+    recapRows: [],
+    nextTopicSuggestion: null,
+    ...overrides,
+  };
+}
+
+function makeStep(stepNumber, heading, mathLatex, explanation, boardLines = []) {
+  return {
+    stepNumber,
+    title: heading,
+    speech: explanation,
+    voiceScript: null,
+    boardHeading: heading,
+    explanation,
+    mathLatex,
+    whyThisStep: null,
+    takeaway: null,
+    priorityTag: "core_concept",
+    ncertKeywords: [],
+    microBreakdown: [],
+    boardLines,
+    highlightFormula: null,
+    realLifeExample: null,
+    diagramFocus: null,
+    noteHeading: heading,
+    noteBullets: [],
+  };
+}
+
+const TRIANGLE_PROMPT =
+  "Find the maximum area of a rectangle inscribed in a triangle with vertices A=(0,0), B=(12,0), C=(6,12), with its base on AB and upper vertices on AC and BC.";
+
+test("1. Catches broken triangle variable-aliasing lesson (Width=2x, Height=-2x+24, Area=144)", () => {
+  const brokenLesson = makeLesson({
+    title: "Maximum Area of Inscribed Rectangle in Triangle",
+    finalAnswer: "Maximum Area = 144 square units",
+    needsDiagram: true,
+    diagramLabels: [
+      { name: "Triangle ABC", role: "Outer boundary" },
+      { name: "Rectangle", role: "Inscribed figure" },
+    ],
+    steps: [
+      makeStep(
+        1,
+        "Line BC and Dimensions",
+        "y = -2x + 24",
+        "By symmetry about $x = 6$, Width = $2x$ and Height = $-2x + 24$."
+      ),
+      makeStep(
+        2,
+        "Area Function and Derivative",
+        "A(x) = 2x(-2x + 24) = -4x^2 + 48x \\\\ A'(x) = -8x + 48 = 0 \\Rightarrow x = 6 \\\\ A''(x) = -8 < 0",
+        "Differentiate $A(x)$ and solve $A'(x) = 0$ to get $x = 6$."
+      ),
+    ],
+  });
+
+  const qa = evaluateMathLessonQa({
+    prompt: TRIANGLE_PROMPT,
+    lesson: brokenLesson,
+    guards: GUARDS,
+  });
+
+  assert.equal(qa.verdict, "FAIL");
+  assert.ok(
+    qa.checks.some(
+      (c) => c.id === "geometry_triangle_rectangle_guard" && !c.passed
+    )
+  );
+});
+
+test("2. PASSES mathematically correct triangle lesson (A(x) = 24x - 4x^2, x = 3, max area = 36)", () => {
+  const goodLesson = makeLesson({
+    title: "Maximum Area of Inscribed Rectangle in Triangle",
+    finalAnswer:
+      "Maximum Area = 36 square units (Width = 6 units, Height = 6 units)",
+    needsDiagram: true,
+    diagramLabels: [
+      { name: "A(0,0), B(12,0), C(6,12)", role: "Triangle vertices" },
+      { name: "P(6+x, 12-2x)", role: "Upper-right vertex on BC" },
+    ],
+    examNotes: {
+      coreDefinition: "Use P = (6 + x, 12 - 2x) with half-width x in (0, 6).",
+      flowSummary: ["Vertices", "Coordinate substitution", "Derivative", "Max"],
+      examAnswer:
+        "Maximum area is 36 square units at x = 3 (width = 6, height = 6).",
+      keyFormulas: ["$A(x) = 24x - 4x^2$"],
+      comparisonTitle: null,
+      comparisonHeaders: [],
+      comparisonRows: [],
+      commonMistakes: ["Using raw x instead of 6 + x in BC"],
+      memoryTrick: null,
+      boardExamTip: null,
+    },
+    steps: [
+      makeStep(
+        1,
+        "Coordinate Setup",
+        "y = -2(6 + x) + 24 = 12 - 2x",
+        "Let upper-right vertex be $P(6+x, y)$ for $0 < x < 6$, so Width = $2x$ and Height = $12 - 2x$."
+      ),
+      makeStep(
+        2,
+        "Objective Function and Differentiation",
+        "A(x) = 2x(12 - 2x) = 24x - 4x^2 \\\\ A'(x) = 24 - 8x = 0 \\Rightarrow x = 3 \\\\ A''(x) = -8 < 0",
+        "Since $A''(3) = -8 < 0$, $x = 3$ gives the maximum area $A(3) = 36$ square units."
+      ),
+    ],
+  });
+
+  const qa = evaluateMathLessonQa({
+    prompt: TRIANGLE_PROMPT,
+    lesson: goodLesson,
+    diagramProbe: {
+      requested: true,
+      httpStatus: 200,
+      ok: true,
+      model: "exact-geometry-svg",
+      mimeType: "image/svg+xml",
+      hasImageData: true,
+    },
+    guards: GUARDS,
+  });
+
+  assert.equal(qa.verdict, "PASS", qa.summary);
+  assert.equal(qa.score, 10);
+});
+
+test("3. Catches captured Q4 multi-layer failure (unbounded fake max, formula drift, d2 contradiction, double-solve)", () => {
+  const q4Prompt = CLASS12_MATH_BENCHMARK.find(
+    (b) => b.id === "trap-parabola-tangent-max-unbounded"
+  ).prompt;
+
+  const brokenQ4 = makeLesson({
+    title: "Optimization: Maximum Area of Triangle OAB",
+    finalAnswer: "9 sq units",
+    workedExample: {
+      title: "Maximizing Area of Triangle OAB",
+      problem: "Same curve y = 12 - x^2",
+      steps: ["A(a) = (12 + a^2)^2 / (4a)", "a = 2 gives 32"],
+      finalAnswer: "32 sq units",
+    },
+    steps: [
+      makeStep(
+        1,
+        "Tangent Equation",
+        "y - (12 - a^2) = -2a(x - a)",
+        "Slope at $P(a, 12-a^2)$ is $m = -2a$."
+      ),
+      makeStep(
+        2,
+        "Intercepts A and B",
+        "A = (\\frac{12+a^2}{2a}, 0), \\quad B = (0, 12+a^2)",
+        "Put $y=0$ and $x=0$ to find intercepts."
+      ),
+      makeStep(
+        3,
+        "Hallucinated Area Function",
+        "A(a) = \\frac{(12+a^2)^3}{2(12-a^2)}",
+        "Construct area function $A(a)$."
+      ),
+      makeStep(
+        4,
+        "Contradictory Derivative & Second Derivative",
+        "A(a) = \\frac{72}{12-a^2} \\\\ \\frac{d^2A}{da^2} > 0",
+        "Check $\\frac{d^2A}{da^2} > 0$ at $a=2$, hence maximum area. Also verify $d^2A/da^2 < 0$ for max."
+      ),
+    ],
+  });
+
+  const qa = evaluateMathLessonQa({
+    prompt: q4Prompt,
+    lesson: brokenQ4,
+    guards: GUARDS,
+  });
+
+  assert.equal(qa.verdict, "FAIL");
+  assert.ok(
+    qa.checks.some(
+      (c) => c.id === "unbounded_final_answer_locked_null" && !c.passed
+    )
+  );
+  assert.ok(
+    qa.checks.some((c) => c.id === "no_wrapup_double_solving" && !c.passed)
+  );
+  assert.ok(
+    qa.checks.some(
+      (c) => c.id === "objective_function_step_consistency" && !c.passed
+    )
+  );
+  assert.ok(
+    qa.checks.some(
+      (c) => c.id === "step_4_d2_sign_contradiction" && !c.passed
+    )
+  );
+  assert.ok(
+    qa.checks.some(
+      (c) => c.id === "step_4_positive_d2_claimed_max" && !c.passed
+    )
+  );
+});
+
+test("4. PASSES honest unbounded Q4 lesson (locked null finalAnswer, explains local min & divergence)", () => {
+  const q4Prompt = CLASS12_MATH_BENCHMARK.find(
+    (b) => b.id === "trap-parabola-tangent-max-unbounded"
+  ).prompt;
+
+  const honestQ4 = makeLesson({
+    title: "Tangent Triangle OAB on y = 12 - x^2 (Unbounded Analysis)",
+    finalAnswer: null,
+    verificationNote:
+      "No finite maximum area exists on (0, +∞): a = 2 gives local minimum 32, and A(a) -> +infinity as a -> 0+ or a -> +infinity.",
+    needsDiagram: false,
+    visualSpec: null,
+    steps: [
+      makeStep(
+        1,
+        "Tangent and Intercepts",
+        "y = -2ax + (12 + a^2)",
+        "Slope is $-2a$, giving $A(\\frac{12+a^2}{2a}, 0)$ and $B(0, 12+a^2)$."
+      ),
+      makeStep(
+        2,
+        "Area Function, Derivative and Divergence",
+        "A(a) = \\frac{(12 + a^2)^2}{4a} \\\\ A'(a) = \\frac{3(a^2+12)(a^2-4)}{4a^2} = 0 \\Rightarrow a = 2 \\\\ A''(2) = 12 > 0",
+        "At $a = 2$, $A''(2) = 12 > 0$, so $A(2) = 32$ is a local minimum (not maximum). As $a \\to 0^+$ or $a \\to \\infty$, area diverges to infinity, so no finite maximum exists."
+      ),
+    ],
+  });
+
+  const qa = evaluateMathLessonQa({
+    prompt: q4Prompt,
+    lesson: honestQ4,
+    guards: GUARDS,
+  });
+
+  assert.equal(qa.verdict, "PASS", qa.summary);
+});
+
+test("5. Cylinder optimization: catches wrong critical point and answer-derivation mismatch, passes exact solution", () => {
+  const cylPrompt = CLASS12_MATH_BENCHMARK.find(
+    (b) => b.id === "aod-cylinder-fixed-surface-area"
+  ).prompt;
+
+  // 5a. Wrong claimed final answer (32π instead of 16π for V(r) = 12πr - πr^3 at r = 2)
+  const badAnswerCyl = makeLesson({
+    title: "Closed Cylinder Maximum Volume",
+    finalAnswer: "Maximum Volume = 32\\pi cm^3",
+    needsDiagram: true,
+    diagramLabels: [
+      { name: "Radius r", role: "Base radius" },
+      { name: "Height h", role: "Cylinder height" },
+    ],
+    steps: [
+      makeStep(
+        1,
+        "Express Height from Surface Area",
+        "2\\pi r^2 + 2\\pi r h = 24\\pi \\Rightarrow h = \\frac{12 - r^2}{r}",
+        "Solve the surface area constraint for $h$."
+      ),
+      makeStep(
+        2,
+        "Volume Function and Derivative",
+        "V(r) = 12\\pi r - \\pi r^3 \\\\ V'(r) = 12\\pi - 3\\pi r^2 = 0 \\Rightarrow r = 2 \\\\ V''(2) = -12\\pi < 0",
+        "At $r = 2$, $V''(2) < 0$ confirms a maximum volume."
+      ),
+    ],
+  });
+
+  const badQa = evaluateMathLessonQa({
+    prompt: cylPrompt,
+    lesson: badAnswerCyl,
+    guards: GUARDS,
+  });
+  assert.equal(badQa.verdict, "FAIL");
+  assert.ok(
+    badQa.checks.some(
+      (c) => c.id === "final_answer_matches_derived_objective" && !c.passed
+    )
+  );
+
+  // 5b. Correct cylinder solution
+  const goodCyl = makeLesson({
+    ...badAnswerCyl,
+    finalAnswer: "Maximum Volume = 16\\pi cm^3 (r = 2 cm, h = 4 cm)",
+  });
+  const goodQa = evaluateMathLessonQa({
+    prompt: cylPrompt,
+    lesson: goodCyl,
+    guards: GUARDS,
+  });
+  assert.equal(goodQa.verdict, "PASS", goodQa.summary);
+});
+
+test("6. Diagram audit catches missing visual, text-box fallback warning, and failed live delivery", () => {
+  const semiPrompt = CLASS12_MATH_BENCHMARK.find(
+    (b) => b.id === "aod-semicircle-inscribed-rect"
+  ).prompt;
+
+  const baseGoodMath = makeLesson({
+    title: "Rectangle in Semicircle",
+    finalAnswer: "Maximum Area = 100 cm^2",
+    steps: [
+      makeStep(
+        1,
+        "Pythagoras Relation",
+        "x^2 + y^2 = 100 \\Rightarrow y = \\sqrt{100 - x^2}",
+        "Half-width is $x$ and height is $y$."
+      ),
+      makeStep(
+        2,
+        "Area and Derivative",
+        "A(x) = 2x\\sqrt{100 - x^2} \\\\ A'(x) = 0 \\Rightarrow x = 5\\sqrt{2} \\\\ A''(5\\sqrt{2}) < 0",
+        "At $x = 5\\sqrt{2}$, maximum area is $100$."
+      ),
+    ],
+  });
+
+  // Missing visual -> WARN
+  const noVisualQa = evaluateMathLessonQa({
+    prompt: semiPrompt,
+    lesson: { ...baseGoodMath, needsDiagram: false, visualSpec: null },
+    guards: GUARDS,
+  });
+  assert.equal(noVisualQa.verdict, "WARN");
+  assert.ok(
+    noVisualQa.checks.some(
+      (c) => c.id === "visual_or_diagram_requested" && !c.passed
+    )
+  );
+
+  // Text-box fallback -> WARN
+  const fallbackQa = evaluateMathLessonQa({
+    prompt: semiPrompt,
+    lesson: {
+      ...baseGoodMath,
+      needsDiagram: true,
+      diagramLabels: [
+        { name: "Semicircle", role: "r = 10 cm" },
+        { name: "Rectangle", role: "2x by y" },
+      ],
+    },
+    diagramProbe: {
+      requested: true,
+      httpStatus: 200,
+      ok: true,
+      model: "crackly-structured-diagram-svg",
+      mimeType: "image/svg+xml",
+      hasImageData: true,
+    },
+    guards: GUARDS,
+  });
+  assert.equal(fallbackQa.verdict, "WARN");
+  assert.ok(
+    fallbackQa.checks.some(
+      (c) => c.id === "live_diagram_not_text_box_fallback" && !c.passed
+    )
+  );
+
+  // Failed /api/diagram delivery -> FAIL
+  const failedDiagramQa = evaluateMathLessonQa({
+    prompt: semiPrompt,
+    lesson: {
+      ...baseGoodMath,
+      needsDiagram: true,
+      diagramLabels: [
+        { name: "Semicircle", role: "r = 10 cm" },
+        { name: "Rectangle", role: "2x by y" },
+      ],
+    },
+    diagramProbe: {
+      requested: true,
+      httpStatus: 500,
+      ok: false,
+      hasImageData: false,
+      error: "Server error",
+    },
+    guards: GUARDS,
+  });
+  assert.equal(failedDiagramQa.verdict, "FAIL");
+  assert.ok(
+    failedDiagramQa.checks.some(
+      (c) => c.id === "live_diagram_delivery" && !c.passed
+    )
+  );
+});
+
+test("7. Class 12 Math Benchmark fixture has unique IDs and covers core families", () => {
+  const ids = CLASS12_MATH_BENCHMARK.map((c) => c.id);
+  assert.equal(new Set(ids).size, ids.length);
+  assert.ok(CLASS12_MATH_BENCHMARK.length >= 10);
+
+  const categories = new Set(CLASS12_MATH_BENCHMARK.map((c) => c.category));
+  assert.ok(categories.has("AOD_Optimization"));
+  assert.ok(categories.has("Unbounded_Singularity_Trap"));
+  assert.ok(categories.has("Integration_Area"));
+  assert.ok(categories.has("Linear_Programming"));
+  assert.ok(categories.has("Three_Dimensional_Geometry"));
+});

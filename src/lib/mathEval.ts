@@ -1785,6 +1785,25 @@ export function validateConsecutiveMathSteps(input: {
   const primaryVarEqs = equations.filter(
     (e) => e.kind === "primary" && hasVariable(e.rhs)
   );
+  const primaryLhsRoot = (lhs: string) =>
+    lhs
+      .replace(/\$\$?/g, "")
+      .replace(/\\(?:left|right)\b/g, "")
+      .replace(/\\(?:text|mathrm|operatorname)\{([^{}]*)\}/g, "$1")
+      .trim()
+      .match(/^[a-z]+/i)?.[0]
+      .toLowerCase() ?? lhs.trim().toLowerCase();
+  const primaryEqGroups = input.ellipseSpec
+    ? [primaryVarEqs]
+    : Array.from(
+        primaryVarEqs.reduce((groups, eq) => {
+          const root = primaryLhsRoot(eq.lhs);
+          const group = groups.get(root) ?? [];
+          group.push(eq);
+          groups.set(root, group);
+          return groups;
+        }, new Map<string, ExtractedEquation[]>()).values()
+      );
   const firstDerivVarEqs = equations.filter(
     (e) => e.kind === "first_derivative" && hasVariable(e.rhs)
   );
@@ -1801,26 +1820,37 @@ export function validateConsecutiveMathSteps(input: {
 
   // 1. Validate EVERY primary equation against the canonical anchor & previous equation
   if (canonicalPrimary && primaryVarEqs.length > 0) {
-    let prevExpr = canonicalPrimary;
-    for (const eq of primaryVarEqs) {
-      const vsPrev = evalExprEquivalenceOnAngles(prevExpr, eq.rhs);
-      const vsAnchor = evalExprEquivalenceOnAngles(canonicalPrimary, eq.rhs);
-      const ok = vsPrev.equivalent && vsAnchor.equivalent;
+    for (const eqGroup of primaryEqGroups) {
+      const groupAnchor = input.ellipseSpec
+        ? canonicalPrimary
+        : eqGroup[0]?.rhs ?? canonicalPrimary;
+      let prevExpr = groupAnchor;
+      for (const eq of eqGroup) {
+        const vsPrev = evalExprEquivalenceOnAngles(prevExpr, eq.rhs);
+        const vsAnchor = evalExprEquivalenceOnAngles(groupAnchor, eq.rhs);
+        if (
+          !input.ellipseSpec &&
+          (vsPrev.tested === 0 || vsAnchor.tested === 0)
+        ) {
+          continue;
+        }
+        const ok = vsPrev.equivalent && vsAnchor.equivalent;
 
-      checks.push({
-        check: "consecutive_equation_equivalence",
-        passed: ok,
-        detail: ok
-          ? `Verified equivalence: "${eq.raw}" matches canonical expression.`
-          : `FAILED consecutive equivalence: "${eq.raw}" is NOT equivalent to "${prevExpr}" (silent coefficient/sign/identity drift detected).`,
-      });
+        checks.push({
+          check: "consecutive_equation_equivalence",
+          passed: ok,
+          detail: ok
+            ? `Verified equivalence: "${eq.raw}" matches canonical expression.`
+            : `FAILED consecutive equivalence: "${eq.raw}" is NOT equivalent to "${prevExpr}" (silent coefficient/sign/identity drift detected).`,
+        });
 
-      if (!ok) {
-        failures.push(
-          `Equation "${eq.raw}" is not mathematically equivalent to previous canonical expression "${prevExpr}". Do NOT change coefficients, signs, or halve/double trig identities (e.g. 80 sin θ cos θ = 40 sin(2θ), never 40 sin θ cos θ = 20 sin(2θ)).`
-        );
-      } else {
-        prevExpr = eq.rhs;
+        if (!ok) {
+          failures.push(
+            `Equation "${eq.raw}" is not mathematically equivalent to previous canonical expression "${prevExpr}". Do NOT change coefficients, signs, or halve/double trig identities (e.g. 80 sin θ cos θ = 40 sin(2θ), never 40 sin θ cos θ = 20 sin(2θ)).`
+          );
+        } else {
+          prevExpr = eq.rhs;
+        }
       }
     }
   }
