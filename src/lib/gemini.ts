@@ -317,6 +317,7 @@ async function generateJsonTextFast(params: {
   thinkingBudget: number;
   timeoutMs: number;
   label: string;
+  signal?: AbortSignal;
   onFinishReason?: (finishReason: unknown) => void;
 }): Promise<string> {
   const {
@@ -329,27 +330,100 @@ async function generateJsonTextFast(params: {
     thinkingBudget,
     timeoutMs,
     label,
+    signal,
     onFinishReason,
   } = params;
 
   const useThinkingConfig = !noThinkingModels.has(model);
 
-  const runCall = (withThinking: boolean) =>
-    withTimeout(
-      ai.models.generateContent({
-        model,
-        contents,
-        config: {
-          systemInstruction,
-          responseMimeType: "application/json",
-          temperature,
-          maxOutputTokens,
-          ...(withThinking ? { thinkingConfig: { thinkingBudget } } : {}),
-        },
-      }),
-      timeoutMs,
-      label
+  const runCall = (withThinking: boolean) => {
+    if (signal?.aborted) {
+      return Promise.reject(
+        new GeminiServiceError(
+          "UPSTREAM_ERROR",
+          499,
+          "Request cancel kar di gayi."
+        )
+      );
+    }
+
+    const controller = new AbortController();
+    let timedOut = false;
+
+    return new Promise<Awaited<ReturnType<typeof ai.models.generateContent>>>(
+      (resolve, reject) => {
+        const cleanup = () => {
+          clearTimeout(timer);
+          signal?.removeEventListener("abort", onExternalAbort);
+        };
+
+        const onExternalAbort = () => {
+          cleanup();
+          controller.abort();
+          reject(
+            new GeminiServiceError(
+              "UPSTREAM_ERROR",
+              499,
+              "Request cancel kar di gayi."
+            )
+          );
+        };
+
+        const timer = setTimeout(() => {
+          timedOut = true;
+          cleanup();
+          controller.abort();
+          reject(
+            new Error(
+              `TIMEOUT:${label} took longer than ${Math.round(timeoutMs / 1000)}s`
+            )
+          );
+        }, timeoutMs);
+
+        signal?.addEventListener("abort", onExternalAbort, { once: true });
+
+        ai.models
+          .generateContent({
+            model,
+            contents,
+            config: {
+              systemInstruction,
+              responseMimeType: "application/json",
+              temperature,
+              maxOutputTokens,
+              abortSignal: controller.signal,
+              ...(withThinking ? { thinkingConfig: { thinkingBudget } } : {}),
+            },
+          })
+          .then((value) => {
+            cleanup();
+            resolve(value);
+          })
+          .catch((err) => {
+            cleanup();
+            if (timedOut) {
+              reject(
+                new Error(
+                  `TIMEOUT:${label} took longer than ${Math.round(timeoutMs / 1000)}s`
+                )
+              );
+              return;
+            }
+            if (signal?.aborted) {
+              reject(
+                new GeminiServiceError(
+                  "UPSTREAM_ERROR",
+                  499,
+                  "Request cancel kar di gayi."
+                )
+              );
+              return;
+            }
+            reject(err);
+          });
+      }
     );
+  };
 
   try {
     const response = await runCall(useThinkingConfig);
@@ -2247,7 +2321,8 @@ function sanitizeLesson(
 // ============================================================================
 
 export async function generateLessonRoadmapWithGemini(
-  req: TeachRequest
+  req: TeachRequest,
+  signal?: AbortSignal
 ): Promise<{ roadmap: LessonRoadmap; model: string }> {
   const ai = createAiClient();
   const explicitDiagram = detectExplicitDiagramRequest(req.topic);
@@ -2348,6 +2423,7 @@ export async function generateLessonRoadmapWithGemini(
         thinkingBudget: 0,
         timeoutMs: i === 0 ? 12_000 : 10_000,
         label: `${model}-roadmap`,
+        signal,
       });
 
       if (!rawText) continue;
@@ -2451,6 +2527,9 @@ export async function generateLessonRoadmapWithGemini(
       );
       return { roadmap: sanitizedRoadmap, model };
     } catch (err) {
+      if (err instanceof GeminiServiceError && err.status === 499) {
+        throw err;
+      }
       const rawMsg = err instanceof Error ? err.message : String(err);
       console.warn(
         `[roadmap] ${model} FAIL (${Date.now() - started}ms): ${rawMsg.slice(0, 180)}`
@@ -2484,7 +2563,8 @@ export async function generateLessonRoadmapWithGemini(
 }
 
 export async function generateLessonStepWithGemini(
-  req: TeachStepRequest
+  req: TeachStepRequest,
+  signal?: AbortSignal
 ): Promise<{ step: LessonStep; model: string }> {
   const ai = createAiClient();
   const isProblem = req.mode === "problem";
@@ -2608,6 +2688,7 @@ export async function generateLessonStepWithGemini(
         thinkingBudget: isProblem ? 128 : 0,
         timeoutMs: i === 0 ? 16_000 : 12_000,
         label: `${model}-step-${req.stepNumber}`,
+        signal,
       });
 
       if (!rawText) continue;
@@ -2686,6 +2767,7 @@ export async function generateLessonStepWithGemini(
             thinkingBudget: 256,
             timeoutMs: 18_000,
             label: model + "-step-" + req.stepNumber + "-math-retry",
+            signal,
           });
 
           if (!retryRaw) {
@@ -2751,6 +2833,9 @@ export async function generateLessonStepWithGemini(
       );
       return { step: sanitized, model };
     } catch (err) {
+      if (err instanceof GeminiServiceError && err.status === 499) {
+        throw err;
+      }
       const rawMsg = err instanceof Error ? err.message : String(err);
       console.warn(
         `[step ${req.stepNumber}] ${model} FAIL (${Date.now() - started}ms): ${rawMsg.slice(0, 180)}`
@@ -2784,7 +2869,8 @@ export async function generateLessonStepWithGemini(
 }
 
 export async function generateLessonWrapupWithGemini(
-  req: TeachWrapupRequest
+  req: TeachWrapupRequest,
+  signal?: AbortSignal
 ): Promise<{ wrapup: LessonWrapup; model: string }> {
   const ai = createAiClient();
   const isProblem = req.mode === "problem";
@@ -2873,6 +2959,7 @@ export async function generateLessonWrapupWithGemini(
         thinkingBudget: 0,
         timeoutMs: i === 0 ? 16_000 : 12_000,
         label: `${model}-wrapup`,
+        signal,
       });
 
       if (!rawText) continue;
@@ -3007,6 +3094,7 @@ export async function generateLessonWrapupWithGemini(
               thinkingBudget: 256,
               timeoutMs: 18_000,
               label: model + "-wrapup-retry",
+              signal,
             });
             if (retryRaw) {
               const retryParsed = LessonWrapupSchema.safeParse(
@@ -3047,6 +3135,9 @@ export async function generateLessonWrapupWithGemini(
               }
             }
           } catch (retryErr) {
+            if (retryErr instanceof GeminiServiceError && retryErr.status === 499) {
+              throw retryErr;
+            }
             console.warn(
               "[wrapup-math-qa] retry error:",
               retryErr instanceof Error ? retryErr.message : String(retryErr)
@@ -3069,6 +3160,9 @@ export async function generateLessonWrapupWithGemini(
       console.log(`[wrapup] ${model} OK in ${Date.now() - started}ms`);
       return { wrapup: finalWrapup, model };
     } catch (err) {
+      if (err instanceof GeminiServiceError && err.status === 499) {
+        throw err;
+      }
       const rawMsg = err instanceof Error ? err.message : String(err);
       console.warn(
         `[wrapup] ${model} FAIL (${Date.now() - started}ms): ${rawMsg.slice(0, 180)}`
@@ -3134,7 +3228,8 @@ function logTeachJsonParseFailure(
 }
 
 export async function generateLessonWithGemini(
-  req: TeachRequest
+  req: TeachRequest,
+  signal?: AbortSignal
 ): Promise<{ lesson: LessonPlan; model: string }> {
   const ai = createAiClient();
   const explicitDiagram = detectExplicitDiagramRequest(req.topic);
@@ -3169,6 +3264,7 @@ export async function generateLessonWithGemini(
       : "";
 
   let lastError: GeminiServiceError | null = null;
+  const attempts: string[] = [];
 
   for (let i = 0; i < models.length; i++) {
     const model = models[i];
@@ -3198,12 +3294,14 @@ export async function generateLessonWithGemini(
         thinkingBudget: pacing.thinkingBudget,
         timeoutMs,
         label: model,
+        signal,
         onFinishReason: (finishReason) => {
           candidateFinishReason = finishReason;
         },
       });
 
       if (!rawText) {
+        attempts.push(`${model}:EMPTY(${Date.now() - started}ms)`);
         lastError = new GeminiServiceError(
           "INVALID_AI_OUTPUT",
           502,
@@ -3216,6 +3314,7 @@ export async function generateLessonWithGemini(
       try {
         parsedJson = safeParseAiJson(rawText);
       } catch (parseErr) {
+        attempts.push(`${model}:BAD_JSON(${Date.now() - started}ms)`);
         logTeachJsonParseFailure(
           model,
           rawText,
@@ -3233,6 +3332,7 @@ export async function generateLessonWithGemini(
 
       const validated = LessonPlanSchema.safeParse(parsedJson);
       if (!validated.success) {
+        attempts.push(`${model}:SCHEMA(${Date.now() - started}ms)`);
         const issue = validated.error.issues[0];
         const hint = issue
           ? `${issue.path.join(".")}: ${issue.message}`
@@ -3321,6 +3421,7 @@ export async function generateLessonWithGemini(
               thinkingBudget: Math.max(256, pacing.thinkingBudget),
               timeoutMs,
               label: `${model}-math-retry`,
+              signal,
               onFinishReason: (finishReason) => {
                 retryFinishReason = finishReason;
               },
@@ -3374,6 +3475,9 @@ export async function generateLessonWithGemini(
               }
             }
           } catch (retryErr) {
+            if (retryErr instanceof GeminiServiceError && retryErr.status === 499) {
+              throw retryErr;
+            }
             console.warn(
               "[teach-math-qa] retry error:",
               retryErr instanceof Error ? retryErr.message : String(retryErr)
@@ -3404,7 +3508,20 @@ export async function generateLessonWithGemini(
         model,
       };
     } catch (err) {
+      if (err instanceof GeminiServiceError && err.status === 499) {
+        throw err;
+      }
       const rawMsg = err instanceof Error ? err.message : String(err);
+      const failTag = rawMsg.startsWith("TIMEOUT:")
+        ? "TIMEOUT"
+        : /503|unavailable|high demand|overloaded/i.test(rawMsg)
+          ? "503"
+          : /429|quota|rate limit|resource_exhausted/i.test(rawMsg)
+            ? "429"
+            : /404|not found/i.test(rawMsg)
+              ? "404"
+              : "ERR";
+      attempts.push(`${model}:${failTag}(${Date.now() - started}ms)`);
       console.warn(
         `[teach] ${model} FAIL (${Date.now() - started}ms): ${rawMsg.slice(0, 220)}`
       );
@@ -3440,6 +3557,10 @@ export async function generateLessonWithGemini(
         formatReadableError(rawMsg)
       );
     }
+  }
+
+  if (attempts.length > 0) {
+    console.warn(`[teach] all attempts failed: ${attempts.join(" -> ")}`);
   }
 
   throw (

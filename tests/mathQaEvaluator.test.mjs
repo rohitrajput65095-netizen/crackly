@@ -451,3 +451,50 @@ test("7. Class 12 Math Benchmark fixture has unique IDs and covers core families
   assert.ok(categories.has("Linear_Programming"));
   assert.ok(categories.has("Three_Dimensional_Geometry"));
 });
+
+test("9. Ellipse optimization in Cartesian x: accepts valid A(x) & A'(x), rejects incorrect derivative or halved area", async () => {
+  const { validateMathSolution } = await import("../src/lib/mathEval.ts");
+  const problemText =
+    "Find the area of the largest rectangle that can be inscribed in the ellipse x^2/25 + y^2/16 = 1.";
+
+  // Valid Cartesian derivation (exact expression from live gemini-3.1-flash-lite run)
+  const validReport = validateMathSolution({
+    problemText,
+    claimedFinalAnswer: "40 square units",
+    stepMathLatex: [
+      "A(x) = \\frac{16}{5} x \\sqrt{25 - x^2}",
+      "A'(x) = \\frac{16}{5} [\\sqrt{25-x^2} + x \\cdot \\frac{1}{2\\sqrt{25-x^2}} \\cdot (-2x)]",
+      "A'(x) = \\frac{16(25 - 2x^2)}{5\\sqrt{25 - x^2}}",
+    ],
+  });
+  assert.equal(validReport.status, "verified");
+  assert.ok(
+    validReport.checks.some(
+      (c) => c.check === "first_derivative_verification" && c.passed
+    )
+  );
+
+  // Incorrect Cartesian derivative (factor-of-2 / chain-rule error) MUST FAIL
+  const badDerivReport = validateMathSolution({
+    problemText,
+    claimedFinalAnswer: "40 square units",
+    stepMathLatex: [
+      "A(x) = \\frac{16}{5} x \\sqrt{25 - x^2}",
+      "A'(x) = \\frac{8}{5} \\frac{25 - 2x^2}{\\sqrt{25 - x^2}}",
+    ],
+  });
+  assert.equal(badDerivReport.status, "failed_validation");
+  assert.ok(
+    badDerivReport.checks.some(
+      (c) => c.check === "first_derivative_verification" && !c.passed
+    )
+  );
+
+  // Incorrect halved Cartesian area A(x) = (8/5)x*sqrt(25-x^2) MUST FAIL
+  const badAreaReport = validateMathSolution({
+    problemText,
+    claimedFinalAnswer: "20 square units",
+    stepMathLatex: ["A(x) = \\frac{8}{5} x \\sqrt{25 - x^2}"],
+  });
+  assert.equal(badAreaReport.status, "failed_validation");
+});

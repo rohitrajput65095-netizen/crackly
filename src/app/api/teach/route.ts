@@ -55,7 +55,7 @@ const STAGE_HARD_TIMEOUT_MS: Record<TeachStageName, number> = {
   roadmap: 28_000,
   step: 36_000,
   wrapup: 34_000,
-  full: 65_000,
+  full: 58_000,
 };
 
 function normalizeLanguage(raw: unknown): ContractLanguageMode {
@@ -166,13 +166,13 @@ function buildHeaders(
 }
 
 function withRouteTimeout<T>(
-  promise: Promise<T>,
+  run: (signal: AbortSignal) => Promise<T>,
   ms: number,
   stage: TeachStageName,
-  signal?: AbortSignal
+  externalSignal?: AbortSignal
 ): Promise<T> {
   return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
+    if (externalSignal?.aborted) {
       reject(
         new GeminiServiceError(
           "UPSTREAM_ERROR",
@@ -183,19 +183,28 @@ function withRouteTimeout<T>(
       return;
     }
 
-    const onAbort = () => {
+    const controller = new AbortController();
+
+    const cleanup = () => {
       clearTimeout(timer);
-      reject(
-        new GeminiServiceError(
-          "UPSTREAM_ERROR",
-          499,
-          "Request cancel kar di gayi."
-        )
-      );
+      externalSignal?.removeEventListener("abort", onAbort);
     };
 
+    const onAbort = () => {
+  cleanup();
+  controller.abort();
+  reject(
+    new GeminiServiceError(
+      "UPSTREAM_ERROR",
+      499,
+      "Request cancel kar di gayi."
+    )
+  );
+};
+
     const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
+      cleanup();
+      controller.abort();
       reject(
         new GeminiServiceError(
           "UPSTREAM_ERROR",
@@ -205,17 +214,16 @@ function withRouteTimeout<T>(
       );
     }, ms);
 
-    signal?.addEventListener("abort", onAbort, { once: true });
+    externalSignal?.addEventListener("abort", onAbort, { once: true });
 
-    promise
+    Promise.resolve()
+      .then(() => run(controller.signal))
       .then((val) => {
-        clearTimeout(timer);
-        signal?.removeEventListener("abort", onAbort);
+        cleanup();
         resolve(val);
       })
       .catch((err) => {
-        clearTimeout(timer);
-        signal?.removeEventListener("abort", onAbort);
+        cleanup();
         reject(err);
       });
   });
@@ -304,7 +312,7 @@ export async function POST(req: Request) {
 
     try {
       const { step, model } = await withRouteTimeout(
-        generateLessonStepWithGemini(parsed.data),
+        (signal) => generateLessonStepWithGemini(parsed.data, signal),
         STAGE_HARD_TIMEOUT_MS.step,
         "step",
         req.signal
@@ -336,7 +344,7 @@ export async function POST(req: Request) {
 
     try {
       const { wrapup, model } = await withRouteTimeout(
-        generateLessonWrapupWithGemini(parsed.data),
+        (signal) => generateLessonWrapupWithGemini(parsed.data, signal),
         STAGE_HARD_TIMEOUT_MS.wrapup,
         "wrapup",
         req.signal
@@ -372,7 +380,7 @@ export async function POST(req: Request) {
   if (parsed.data.stage === "roadmap") {
     try {
       const { roadmap, model } = await withRouteTimeout(
-        generateLessonRoadmapWithGemini(parsed.data),
+        (signal) => generateLessonRoadmapWithGemini(parsed.data, signal),
         STAGE_HARD_TIMEOUT_MS.roadmap,
         "roadmap",
         req.signal
@@ -395,7 +403,7 @@ export async function POST(req: Request) {
 
   try {
     const { lesson, model } = await withRouteTimeout(
-      generateLessonWithGemini(parsed.data),
+      (signal) => generateLessonWithGemini(parsed.data, signal),
       STAGE_HARD_TIMEOUT_MS.full,
       "full",
       req.signal

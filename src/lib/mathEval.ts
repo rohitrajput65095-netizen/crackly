@@ -250,7 +250,6 @@ function tokenize(expr: string, varName: string, extraVars: Set<string>): Tok[] 
         numStr += expr[i];
         i += 1;
       }
-      // Scientific notation e.g. 1e-6
       if (
         (expr[i] === "e" || expr[i] === "E") &&
         /[+-]?[0-9]/.test(expr.slice(i + 1, i + 3))
@@ -286,12 +285,19 @@ function tokenize(expr: string, varName: string, extraVars: Set<string>): Tok[] 
       ) {
         raw.push({ type: "id", value: lower });
       } else if (
-        lower.length > 1 &&
+        lower.length > lowerVar.length &&
         lower.endsWith(lowerVar) &&
         FUNCS.has(lower.slice(0, -lowerVar.length))
       ) {
         raw.push({ type: "id", value: lower.slice(0, -lowerVar.length) });
         raw.push({ type: "id", value: lowerVar });
+      } else if (
+        lower.length > lowerVar.length &&
+        lower.startsWith(lowerVar) &&
+        FUNCS.has(lower.slice(lowerVar.length))
+      ) {
+        raw.push({ type: "id", value: lowerVar });
+        raw.push({ type: "id", value: lower.slice(lowerVar.length) });
       } else if (
         lower.length > 1 &&
         lower.startsWith("pi") &&
@@ -322,7 +328,6 @@ function tokenize(expr: string, varName: string, extraVars: Set<string>): Tok[] 
     i += 1;
   }
 
-  // Insert implicit multiplication (e.g. 2x, 2pi, x(x+1), (x+1)(x-1), xsin(x))
   const out: Tok[] = [];
   const endsAtom = (t: Tok) =>
     t.type === "num" ||
@@ -845,6 +850,21 @@ export function numericalDerivative(
   return Number.isFinite(d) ? d : null;
 }
 
+function numericalSecondDerivative(
+  fn: CompiledMathFn,
+  x: number,
+  h = 1e-4
+): number | null {
+  const f1 = fn(x + h);
+  const f0 = fn(x);
+  const f_1 = fn(x - h);
+  if (!Number.isFinite(f1) || !Number.isFinite(f0) || !Number.isFinite(f_1)) {
+    return null;
+  }
+  const d2 = (f1 - 2 * f0 + f_1) / (h * h);
+  return Number.isFinite(d2) ? d2 : null;
+}
+
 export function verifyAntiderivative(
   integrandExpr: string,
   antiderivativeExpr: string,
@@ -1361,10 +1381,13 @@ export function extractClaimedNumericValues(
       .filter(Boolean);
     for (const p of parts) {
       const strippedUnits = p
-        .replace(/\\(?:text|mathrm)\{[^}]*\}/g, " ")
+        .replace(
+          /\\(?:text|mathrm)\{[^}]*\}\s*(?:\^\s*\{?\s*[23]\s*\}?|[²³])?/g,
+          " "
+        )
         .replace(/\([^)]*(?:\\?theta|θ|\bat\b)[^)]*\)/gi, " ")
         .replace(
-          /\b(?:sq\.?\s*units?|square\s+units?|cubic\s+units?|units?(?:\s*\^?[23]|[²³])?|cm\^?[23]|m\^?[23]|cm[²³]|m[²³])\b/gi,
+          /\b(?:sq\.?\s*units?|square\s+units?|cubic\s+units?|units?(?:\s*\^?[23]|[²³])?|cm\^?[23]?|m\^?[23]?|cm[²³]|m[²³])\b/gi,
           " "
         )
         .replace(/[.,;]+$/g, "")
@@ -1415,7 +1438,10 @@ export interface ExtractedEquation {
   stepIndex: number;
 }
 
-function normalizeTrigExprForEval(raw: string): string {
+function normalizeTrigExprForEval(
+  raw: string,
+  compileVar: "x" | "y" = "x"
+): string {
   let s = raw
     .replace(/\$\$?/g, " ")
     .replace(
@@ -1426,10 +1452,13 @@ function normalizeTrigExprForEval(raw: string): string {
     .replace(/[−–—]/g, "-")
     .replace(/\\cdot|\\times|×/g, "*")
     .replace(/\\pi|π/g, " pi ")
-    .replace(/\\(sin|cos|tan|sec|csc|cot)\b/g, " $1 ")
-    .replace(/\\theta|θ/g, " x ")
-    .replace(/\s+/g, " ")
-    .trim();
+    .replace(/\\(sin|cos|tan|sec|csc|cot)\b/g, " $1 ");
+
+  if (compileVar === "x") {
+    s = s.replace(/\\theta|θ/g, " x ");
+  }
+
+  s = s.replace(/\s+/g, " ").trim();
 
   s = s
     .replace(/\b(?:sq\.?\s*units?|square\s+units?|units?\^?2?)\b.*$/i, "")
@@ -1444,20 +1473,23 @@ function normalizeTrigExprForEval(raw: string): string {
       pow: string,
       parenArg: string | undefined,
       bareArg: string | undefined
-    ) => `(${fn}(${(parenArg ?? bareArg ?? "x").trim()}))^${pow}`
+    ) => `(${fn}(${(parenArg ?? bareArg ?? compileVar).trim()}))^${pow}`
   );
 
   s = s.replace(
-    /\b(sin|cos|tan)\s+(\d*\s*x)\b/g,
+    new RegExp(`\\b(sin|cos|tan)\\s+(\\d*\\s*${compileVar})\\b`, "g"),
     (_m, fn: string, arg: string) => `${fn}(${arg.replace(/\s+/g, "")})`
   );
 
   s = s
     .replace(/\s*\(\s*/g, "(")
     .replace(/\s*\)\s*/g, ")")
-    .replace(/(\d)\s*(?=[a-zA-Z(])/g, "$1*")
-    .replace(/\)\s*(?=[a-zA-Z0-9(])/g, ")*")
-    .replace(/\b(x)\s+(?=(?:sin|cos|tan|pi)\b)/g, "$1*")
+    .replace(/(\d)\s*(?=[a-zA-Z(\[])/g, "$1*")
+    .replace(/[)\]]\s*(?=[a-zA-Z0-9(\[])/g, (m) => `${m[0]}*`)
+    .replace(
+      new RegExp(`\\b(${compileVar})\\s+(?=(?:sin|cos|tan|pi)\\b)`, "g"),
+      "$1*"
+    )
     .replace(/\s+/g, " ")
     .trim();
 
@@ -1467,12 +1499,13 @@ function normalizeTrigExprForEval(raw: string): string {
 function evalExprEquivalenceOnAngles(
   exprA: string,
   exprB: string,
-  samplePoints = [0.22, 0.48, 0.7853981633974483, 1.05, 1.32]
+  samplePoints = [0.22, 0.48, 0.7853981633974483, 1.05, 1.32],
+  compileVar: "x" | "y" = "x"
 ): { equivalent: boolean; tested: number; maxRelErr: number | null } {
-  const normA = normalizeTrigExprForEval(exprA);
-  const normB = normalizeTrigExprForEval(exprB);
-  const fA = compileMathExpression(normA, "x");
-  const fB = compileMathExpression(normB, "x");
+  const normA = normalizeTrigExprForEval(exprA, compileVar);
+  const normB = normalizeTrigExprForEval(exprB, compileVar);
+  const fA = compileMathExpression(normA, compileVar);
+  const fB = compileMathExpression(normB, compileVar);
   if (!fA || !fB) {
     return { equivalent: false, tested: 0, maxRelErr: null };
   }
@@ -1499,12 +1532,16 @@ function verifyNumericalDerivativeMatch(
   baseExpr: string,
   derivExpr: string,
   order: 1 | 2,
-  samplePoints = [0.25, 0.52, 0.85, 1.18]
+  samplePoints = [0.25, 0.52, 0.85, 1.18],
+  compileVar: "x" | "y" = "x"
 ): { passed: boolean; tested: number; maxRelErr: number | null } {
-  const baseFn = compileMathExpression(normalizeTrigExprForEval(baseExpr), "x");
+  const baseFn = compileMathExpression(
+    normalizeTrigExprForEval(baseExpr, compileVar),
+    compileVar
+  );
   const derivFn = compileMathExpression(
-    normalizeTrigExprForEval(derivExpr),
-    "x"
+    normalizeTrigExprForEval(derivExpr, compileVar),
+    compileVar
   );
   if (!baseFn || !derivFn) {
     return { passed: false, tested: 0, maxRelErr: null };
@@ -1553,7 +1590,7 @@ function classifyEquationLhs(lhsRaw: string): ExtractedEquation["kind"] {
   // Only named objective functions are "primary" — bare "y" is intentionally excluded
   // because geometry/area problems reuse "y = ..." for multiple distinct lines and curves.
   if (
-    /^(?:a|area|a\s*\(\\?theta\)|a\s*\(θ\)|a\s*\(x\)|v\s*\(x\)|f\s*\(x\))$/i.test(
+    /^(?:a|area|volume|a\s*\(\\?theta\)|a\s*\(θ\)|a\s*\(x\)|a\s*\(y\)|v\s*\(x\)|f\s*\(x\))$/i.test(
       lhs.replace(/\\(?:text|mathrm|textbf)\{([^{}]+)\}/g, "$1").trim()
     )
   ) {
@@ -1595,39 +1632,98 @@ function splitLatexLines(block: string): string[] {
   return block
     .replace(/\\begin\{(?:aligned|align\*?|gather\*?)\}/g, "\n")
     .replace(/\\end\{(?:aligned|align\*?|gather\*?)\}/g, "\n")
-    .replace(/\\\\/g, "\n")
+    .replace(/\\\\(?:\[[^\]]*\])?/g, "\n")
     .split(/\n+/)
     .map((line) => line.replace(/&/g, " ").replace(/\$\$?/g, "").trim())
     .filter(Boolean);
+}
+
+function splitTopLevelCommas(str: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (ch === "(" || ch === "{" || ch === "[") depth += 1;
+    else if (ch === ")" || ch === "}" || ch === "]") {
+      depth = Math.max(0, depth - 1);
+    } else if (ch === "," && depth === 0) {
+      parts.push(str.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(str.slice(start));
+  return parts;
 }
 
 export function extractEquationChain(
   stepMathLatex: string[]
 ): ExtractedEquation[] {
   const equations: ExtractedEquation[] = [];
-  let lastLhs = "";
-  let lastKind: ExtractedEquation["kind"] = "other";
 
   stepMathLatex.forEach((block, stepIndex) => {
+    // Reset continuation state per step so a later step never inherits a prior step's LHS
+    let lastLhs = "";
+    let lastKind: ExtractedEquation["kind"] = "other";
+
     for (const line of splitLatexLines(block)) {
       if (!line.includes("=")) continue;
+      // Record whether the raw line actually begins with "=" BEFORE unwrapping/stripping \text{...}
+      const isOriginalContinuation = /^\s*=/.test(line);
+
       const cleaned = line
-        .replace(/\\(?:text|mathrm|textbf)\{[^{}]*\}/g, " ")
         .replace(
-          /\\(?:le|leq|ge|geq|ne|neq|approx|implies|Rightarrow|iff)/g,
+          /\\(?:text|mathrm|textbf)\{([^{}]*)\}\s*(?:\^\s*\{?\s*[23]\s*\}?|[²³])?/g,
+          (_m, inner: string) => {
+            const trimmed = inner.trim();
+            if (!trimmed) return " ";
+            if (
+              /^(?:cm|mm|m|km|in|ft|sq\.?\s*units?|square\s+units?|cubic\s+units?|units?)$/i.test(
+                trimmed
+              )
+            ) {
+              return " ";
+            }
+            if (
+              /\b(?:at|when|where|for|since|because|hence|so|therefore|max(?:imum)?|min(?:imum)?|and|or|if|gives?|implies|valid|reject)\b|[,;:]/i.test(
+                trimmed
+              )
+            ) {
+              return " ; ";
+            }
+            // Preserve identifier labels like \text{Height}, \text{Width}, \text{Area}, \text{Volume}
+            // so "\text{Height} = x" never loses its LHS and becomes a false "= x" continuation.
+            return ` ${trimmed} `;
+          }
+        )
+        .replace(/\\(?:quad|qquad)\b/g, " ; ")
+        .replace(
+          /\\(?:leq|le|geq|ge|neq|ne|approx|implies|Rightarrow|iff|therefore)(?![a-zA-Z])/g,
           " ; "
         )
         .replace(/[<>]/g, " ; ")
         .trim();
 
-      for (const clause of cleaned.split(";")) {
-        if (!clause.includes("=")) continue;
+      const rawClauses = cleaned
+        .split(";")
+        .flatMap((c) => splitTopLevelCommas(c))
+        .map((c) => c.trim())
+        .filter(Boolean);
+
+      rawClauses.forEach((clause, clauseIdx) => {
+        if (!clause.includes("=")) return;
         const parts = clause
           .split("=")
           .map((p) => p.trim())
           .filter(Boolean);
 
-        if (clause.trim().startsWith("=") && parts.length >= 1 && lastLhs) {
+        if (
+          clauseIdx === 0 &&
+          isOriginalContinuation &&
+          clause.startsWith("=") &&
+          parts.length >= 1 &&
+          lastLhs
+        ) {
           for (const rhs of parts) {
             equations.push({
               raw: `${lastLhs} = ${rhs}`,
@@ -1637,10 +1733,10 @@ export function extractEquationChain(
               stepIndex,
             });
           }
-          continue;
+          return;
         }
 
-        if (parts.length < 2) continue;
+        if (clause.startsWith("=") || parts.length < 2) return;
         const lhs = parts[0];
         const kind = classifyEquationLhs(lhs);
         if (kind !== "other") {
@@ -1659,7 +1755,7 @@ export function extractEquationChain(
             stepIndex,
           });
         }
-      }
+      });
     }
   });
 
@@ -1782,8 +1878,40 @@ export function validateConsecutiveMathSteps(input: {
   const failures: string[] = [];
   const equations = extractEquationChain(input.stepMathLatex);
 
+  const detectEquationVariable = (
+    lhsRaw: string,
+    rhsRaw: string
+  ): "theta" | "x" | "y" | null => {
+    const rhsClean = rhsRaw.replace(
+      /\\(?:text|mathrm|textbf)\{[^{}]*\}/g,
+      " "
+    );
+    const hasTheta = /\\theta|θ|\b(?:sin|cos|tan)\b/i.test(rhsClean);
+    const hasX = /(?<![a-zA-Z])x(?![a-zA-Z])/i.test(rhsClean);
+    const hasY = /(?<![a-zA-Z])y(?![a-zA-Z])/i.test(rhsClean);
+
+    // Reject two-variable intermediate forms like A = 4xy or A(x) = 4xy
+    if (hasX && hasY) return null;
+    if (hasTheta) return "theta";
+
+    const lhs = lhsRaw.toLowerCase();
+    if (/\\theta|θ|theta/.test(lhs)) return "theta";
+    if (/\(\s*x\s*\)|\/\s*d\s*x\b|\{\s*d\s*x(?:\^?\{?2\}?)?\s*\}/.test(lhs)) {
+      return hasY ? null : "x";
+    }
+    if (/\(\s*y\s*\)|\/\s*d\s*y\b|\{\s*d\s*y(?:\^?\{?2\}?)?\s*\}/.test(lhs)) {
+      return hasX ? null : "y";
+    }
+
+    if (hasX) return "x";
+    if (hasY) return "y";
+    return null;
+  };
+
   const hasVariable = (expr: string) =>
-    /\\theta|θ|\b(?:sin|cos|tan|x)\b/i.test(expr);
+    /\\theta|θ|\b(?:sin|cos|tan)\b|(?<![a-zA-Z])[xy](?![a-zA-Z])/i.test(
+      expr.replace(/\\(?:text|mathrm|textbf)\{[^{}]*\}/g, " ")
+    );
 
   const isCoordinateTuple = (expr: string) =>
     /^\s*(?:\\left)?\(\s*[^()]+,\s*[^()]+\s*(?:\\right)?\)\s*$/.test(expr);
@@ -1801,37 +1929,145 @@ export function validateConsecutiveMathSteps(input: {
     (e) => e.kind === "second_derivative" && hasVariable(e.rhs)
   );
 
-  // In ellipse optimization mode, audit ONLY trig Area ("a") equations & derivatives —
-  // never vertex points like A = (x, y) or intermediate 2-variable forms like A = 4xy.
-  const ellipsePrimaryEqs = input.ellipseSpec
-    ? primaryVarEqs.filter(
-        (e) =>
-          getDependentSymbol(e.lhs) === "a" &&
-          (/\\?sin/i.test(e.rhs) && /\\?cos/i.test(e.rhs) ||
-            /\\?sin\s*\(\s*2/i.test(e.rhs))
-      )
-    : [];
-  const ellipseFirstDerivEqs = input.ellipseSpec
-    ? firstDerivVarEqs.filter((e) => getDependentSymbol(e.lhs) === "a")
-    : [];
-  const ellipseSecondDerivEqs = input.ellipseSpec
-    ? secondDerivVarEqs.filter((e) => getDependentSymbol(e.lhs) === "a")
-    : [];
-
-  const ellipseAnchorExpr = input.ellipseSpec
-    ? `(${input.ellipseSpec.widthCoeff} \\cos \\theta)(${input.ellipseSpec.heightCoeff} \\sin \\theta)`
+  // Build canonical anchors for ellipse optimization in both parametric (theta) and Cartesian (x or y) forms
+  const trigSamplePts = [0.22, 0.48, 0.7853981633974483, 1.05, 1.32];
+  const ellipseAnchors = input.ellipseSpec
+    ? (() => {
+        const { a, b, widthCoeff, heightCoeff } = input.ellipseSpec;
+        const trig = {
+          expr: `(${widthCoeff} \\cos \\theta)(${heightCoeff} \\sin \\theta)`,
+          samples: trigSamplePts,
+          compileVar: "x" as const,
+        };
+        const xHalf = {
+          expr: `((4*${b})/(${a}))*x*sqrt(${a * a} - x^2)`,
+          samples: [0.15 * a, 0.35 * a, 0.55 * a, 0.75 * a],
+          compileVar: "x" as const,
+        };
+        const xFull = {
+          expr: `((${b})/(${a}))*x*sqrt(${4 * a * a} - x^2)`,
+          samples: [0.3 * a, 0.7 * a, 1.1 * a, 1.5 * a],
+          compileVar: "x" as const,
+        };
+        const yHalf = {
+          expr: `((4*${a})/(${b}))*y*sqrt(${b * b} - y^2)`,
+          samples: [0.15 * b, 0.35 * b, 0.55 * b, 0.75 * b],
+          compileVar: "y" as const,
+        };
+        const yFull = {
+          expr: `((${a})/(${b}))*y*sqrt(${4 * b * b} - y^2)`,
+          samples: [0.3 * b, 0.7 * b, 1.1 * b, 1.5 * b],
+          compileVar: "y" as const,
+        };
+        return { trig, xHalf, xFull, yHalf, yFull };
+      })()
     : null;
 
-  const canonicalPrimary = ellipseAnchorExpr ?? primaryVarEqs[0]?.rhs ?? null;
+  const ellipsePrimaryEqs = input.ellipseSpec
+    ? primaryVarEqs.filter((e) => {
+        if (getDependentSymbol(e.lhs) !== "a") return false;
+        const v = detectEquationVariable(e.lhs, e.rhs);
+        if (v === "theta") {
+          return (
+            (/\\?sin/i.test(e.rhs) && /\\?cos/i.test(e.rhs)) ||
+            /\\?sin\s*\(\s*2/i.test(e.rhs)
+          );
+        }
+        return v === "x" || v === "y";
+      })
+    : [];
+
+  // Select half-width vs full-width Cartesian anchor if the derivation explicitly uses full width/height
+  const activeEllipseXAnchor =
+    ellipseAnchors &&
+    ellipsePrimaryEqs.some(
+      (e) =>
+        detectEquationVariable(e.lhs, e.rhs) === "x" &&
+        evalExprEquivalenceOnAngles(
+          ellipseAnchors.xFull.expr,
+          e.rhs,
+          ellipseAnchors.xFull.samples,
+          "x"
+        ).equivalent
+    )
+      ? ellipseAnchors.xFull
+      : ellipseAnchors?.xHalf ?? null;
+
+  const activeEllipseYAnchor =
+    ellipseAnchors &&
+    ellipsePrimaryEqs.some(
+      (e) =>
+        detectEquationVariable(e.lhs, e.rhs) === "y" &&
+        evalExprEquivalenceOnAngles(
+          ellipseAnchors.yFull.expr,
+          e.rhs,
+          ellipseAnchors.yFull.samples,
+          "y"
+        ).equivalent
+    )
+      ? ellipseAnchors.yFull
+      : ellipseAnchors?.yHalf ?? null;
+
+  const getEllipseAnchorForVar = (v: "theta" | "x" | "y" | null) => {
+    if (!ellipseAnchors) return null;
+    if (v === "x") return activeEllipseXAnchor;
+    if (v === "y") return activeEllipseYAnchor;
+    return ellipseAnchors.trig;
+  };
+
+  const ellipseFirstDerivEqs = input.ellipseSpec
+    ? firstDerivVarEqs.filter(
+        (e) =>
+          getDependentSymbol(e.lhs) === "a" &&
+          detectEquationVariable(e.lhs, e.rhs) !== null
+      )
+    : [];
+  const ellipseSecondDerivEqs = input.ellipseSpec
+    ? secondDerivVarEqs.filter(
+        (e) =>
+          getDependentSymbol(e.lhs) === "a" &&
+          detectEquationVariable(e.lhs, e.rhs) !== null
+      )
+    : [];
+
+  const usesOnlyCartesianX =
+    Boolean(ellipseAnchors) &&
+    [...ellipsePrimaryEqs, ...ellipseFirstDerivEqs, ...ellipseSecondDerivEqs].length >
+      0 &&
+    [...ellipsePrimaryEqs, ...ellipseFirstDerivEqs, ...ellipseSecondDerivEqs].every(
+      (e) => detectEquationVariable(e.lhs, e.rhs) === "x"
+    );
+
+  const canonicalPrimary = ellipseAnchors
+    ? usesOnlyCartesianX && activeEllipseXAnchor
+      ? activeEllipseXAnchor.expr
+      : ellipseAnchors.trig.expr
+    : primaryVarEqs[0]?.rhs ?? null;
 
   const primaryBySymbol = new Map<string, string>();
 
   // 1. Validate primary equations
-  if (input.ellipseSpec && canonicalPrimary && ellipsePrimaryEqs.length > 0) {
-    let prevExpr = canonicalPrimary;
+  if (input.ellipseSpec && ellipseAnchors && ellipsePrimaryEqs.length > 0) {
+    const prevByVar = new Map<"theta" | "x" | "y", string>();
     for (const eq of ellipsePrimaryEqs) {
-      const vsPrev = evalExprEquivalenceOnAngles(prevExpr, eq.rhs);
-      const vsAnchor = evalExprEquivalenceOnAngles(canonicalPrimary, eq.rhs);
+      const v = detectEquationVariable(eq.lhs, eq.rhs);
+      if (!v) continue;
+      const anchor = getEllipseAnchorForVar(v);
+      if (!anchor) continue;
+      const prevExpr = prevByVar.get(v) ?? anchor.expr;
+
+      const vsPrev = evalExprEquivalenceOnAngles(
+        prevExpr,
+        eq.rhs,
+        anchor.samples,
+        anchor.compileVar
+      );
+      const vsAnchor = evalExprEquivalenceOnAngles(
+        anchor.expr,
+        eq.rhs,
+        anchor.samples,
+        anchor.compileVar
+      );
       const ok = vsPrev.equivalent && vsAnchor.equivalent;
 
       checks.push({
@@ -1844,10 +2080,12 @@ export function validateConsecutiveMathSteps(input: {
 
       if (!ok) {
         failures.push(
-          `Equation "${eq.raw}" is not mathematically equivalent to previous canonical expression "${prevExpr}". Do NOT change coefficients, signs, or halve/double trig identities (e.g. 80 sin θ cos θ = 40 sin(2θ), never 40 sin θ cos θ = 20 sin(2θ)).`
+          v === "theta"
+            ? `Equation "${eq.raw}" is not mathematically equivalent to previous canonical expression "${prevExpr}". Do NOT change coefficients, signs, or halve/double trig identities (e.g. 80 sin θ cos θ = 40 sin(2θ), never 40 sin θ cos θ = 20 sin(2θ)).`
+            : `Equation "${eq.raw}" is not mathematically equivalent to canonical Cartesian ellipse area "${anchor.expr}".`
         );
       } else {
-        prevExpr = eq.rhs;
+        prevByVar.set(v, eq.rhs);
       }
     }
   } else if (!input.ellipseSpec && primaryVarEqs.length > 0) {
@@ -1860,13 +2098,19 @@ export function validateConsecutiveMathSteps(input: {
     }
 
     for (const [sym, groupEqs] of grouped.entries()) {
-      const groupAnchor = groupEqs[0].rhs;
+      // Pick the first compilable expression as anchor so symbolic forms like l*b*h don't poison comparisons
+      const anchorIdx = groupEqs.findIndex(
+        (eq) => compileMathExpression(normalizeTrigExprForEval(eq.rhs), "x") !== null
+      );
+      if (anchorIdx === -1) continue;
+
+      const groupAnchor = groupEqs[anchorIdx].rhs;
       if (sym !== "__other__") {
         primaryBySymbol.set(sym, groupAnchor);
       }
 
       let prevExpr = groupAnchor;
-      for (let i = 1; i < groupEqs.length; i++) {
+      for (let i = anchorIdx + 1; i < groupEqs.length; i++) {
         const eq = groupEqs[i];
         const vsPrev = evalExprEquivalenceOnAngles(prevExpr, eq.rhs);
         const vsAnchor = evalExprEquivalenceOnAngles(groupAnchor, eq.rhs);
@@ -1927,15 +2171,27 @@ export function validateConsecutiveMathSteps(input: {
 
   if (activeFirstDerivs.length > 0) {
     for (const eq of activeFirstDerivs) {
+      const eqVar = input.ellipseSpec
+        ? detectEquationVariable(eq.lhs, eq.rhs)
+        : null;
+      const ellipseAnchor = input.ellipseSpec
+        ? getEllipseAnchorForVar(eqVar)
+        : null;
       const targetPrimary = input.ellipseSpec
-        ? canonicalPrimary
+        ? ellipseAnchor?.expr ?? null
         : (() => {
             const sym = getDependentSymbol(eq.lhs);
             return sym ? (primaryBySymbol.get(sym) ?? null) : null;
           })();
       if (!targetPrimary) continue;
 
-      const res = verifyNumericalDerivativeMatch(targetPrimary, eq.rhs, 1);
+      const res = verifyNumericalDerivativeMatch(
+        targetPrimary,
+        eq.rhs,
+        1,
+        ellipseAnchor?.samples,
+        ellipseAnchor?.compileVar ?? "x"
+      );
       if (!input.ellipseSpec && res.tested === 0) continue;
 
       checks.push({
@@ -1963,15 +2219,27 @@ export function validateConsecutiveMathSteps(input: {
 
   if (activeSecondDerivs.length > 0) {
     for (const eq of activeSecondDerivs) {
+      const eqVar = input.ellipseSpec
+        ? detectEquationVariable(eq.lhs, eq.rhs)
+        : null;
+      const ellipseAnchor = input.ellipseSpec
+        ? getEllipseAnchorForVar(eqVar)
+        : null;
       const targetPrimary = input.ellipseSpec
-        ? canonicalPrimary
+        ? ellipseAnchor?.expr ?? null
         : (() => {
             const sym = getDependentSymbol(eq.lhs);
             return sym ? (primaryBySymbol.get(sym) ?? null) : null;
           })();
       if (!targetPrimary) continue;
 
-      const res = verifyNumericalDerivativeMatch(targetPrimary, eq.rhs, 2);
+      const res = verifyNumericalDerivativeMatch(
+        targetPrimary,
+        eq.rhs,
+        2,
+        ellipseAnchor?.samples,
+        ellipseAnchor?.compileVar ?? "x"
+      );
       if (!input.ellipseSpec && res.tested === 0) continue;
 
       checks.push({
@@ -2055,6 +2323,450 @@ export function validateConsecutiveMathSteps(input: {
   };
 }
 
+// ============================================================================
+// GENERAL SINGLE-VARIABLE OPTIMIZATION OBJECTIVE-TO-FINAL-ANSWER VERIFIER
+// ============================================================================
+
+function extractOptimizationAnswerNumbers(raw: string): number[] {
+  const values: number[] = [];
+  const push = (v: number | null) => {
+    if (v === null || !Number.isFinite(v)) return;
+    if (!values.some((e) => Math.abs(e - v) < 1e-4)) values.push(v);
+  };
+
+  const stripUnits = (s: string) =>
+    s
+      .replace(
+        /\\(?:text|mathrm|textbf)\{[^}]*(?:cm|mm|m|km|in|ft|unit|sq|cubic)[^}]*\}\s*(?:\^\s*\{?\s*[23]\s*\}?|[²³])?/gi,
+        " "
+      )
+      .replace(/\\(?:text|mathrm|textbf)\{([^{}]*)\}/g, " $1 ")
+      .replace(
+        /\b(?:sq\.?\s*units?|square\s+units?|cubic\s+units?|units?(?:\s*\^?\s*\{?[23]\}?|[²³])?|(?:cm|mm|m|km|in|ft)(?:\s*\^?\s*\{?[23]\}?|[²³])?)\b/gi,
+        " "
+      );
+
+  // 1. Evaluate delimited $...$ / $$...$$ math spans directly
+  for (const m of raw.matchAll(/\$\$([\s\S]+?)\$\$|\$([^$]+)\$/g)) {
+    const span = stripUnits(m[1] ?? m[2] ?? "").trim();
+    for (const seg of span.split(/(?:=|\bor\b|,|;)/i)) {
+      push(evaluateConstantExpression(seg.trim()));
+    }
+  }
+
+  const cleaned = stripUnits(raw.replace(/\$\$?/g, " "))
+    .replace(/[\u2212\u2013\u2014]/g, "-")
+    .trim();
+
+  // 2. Explicit "= <expr>" or "is <expr>" clauses
+  for (const m of cleaned.matchAll(
+    /(?:=|is\s+|:)\s*([^,;.\n]+?)(?=(?:\b(?:or|at|when|for|with|where)\b|[,;\n]|$))/gi
+  )) {
+    push(evaluateConstantExpression(m[1].trim()));
+  }
+
+  // 3. Token fallback: nested fractions, plain fractions, pi/sqrt terms, bare numbers
+  for (const m of cleaned.matchAll(
+    /(?:\\d?t?frac\{(?:[^{}]|\{[^{}]*\})+\}\{(?:[^{}]|\{[^{}]*\})+\}(?:\s*\*?\s*(?:\\pi|π|\\sqrt\{[^{}]+\}))?|-?\d+(?:\.\d+)?\s*\/\s*-?\d+(?:\.\d+)?|\d+(?:\.\d+)?\s*(?:\\pi|π|\\sqrt\{[^{}]+\})|-?\d+(?:\.\d+)?)/g
+  )) {
+    push(evaluateConstantExpression(m[0].trim()));
+  }
+
+  return values;
+}
+
+function validateGeneralOptimizationConsistency(input: {
+  problemText: string;
+  claimedFinalAnswer: string;
+  stepMathLatex: string[];
+  combinedSteps: string;
+}): {
+  applicable: boolean;
+  passed: boolean;
+  computedAnswer: string | null;
+  numericError: number | null;
+  checks: MathCheckItem[];
+  failureSummary: string | null;
+} {
+  const lowPrompt = input.problemText.toLowerCase();
+  const isNonCalculusOpt =
+    /\b(linear\s+programming|lpp|feasible\s+region|subject\s+to|corner\s+points?|skew\s+lines|shortest\s+distance\s+between|3d|three[-\s]?dimensional)\b/i.test(
+      lowPrompt
+    );
+  if (isNonCalculusOpt) {
+    return {
+      applicable: false,
+      passed: true,
+      computedAnswer: null,
+      numericError: null,
+      checks: [],
+      failureSummary: null,
+    };
+  }
+
+  const wantsMax =
+    /\b(maximi[sz]e|maximum|largest|greatest|max\s+area|max\s+volume)\b/i.test(
+      lowPrompt
+    );
+  const wantsMin =
+    /\b(minimi[sz]e|minimum|smallest|least|min\s+area|min\s+surface)\b/i.test(
+      lowPrompt
+    );
+  const sense: "max" | "min" | null =
+    wantsMax && !wantsMin ? "max" : wantsMin && !wantsMax ? "min" : null;
+  if (!sense) {
+    return {
+      applicable: false,
+      passed: true,
+      computedAnswer: null,
+      numericError: null,
+      checks: [],
+      failureSummary: null,
+    };
+  }
+
+  if (
+    /\b(unbounded|no\s+finite\s+max|does\s+not\s+exist|infinity|∞)\b/i.test(
+      input.claimedFinalAnswer
+    )
+  ) {
+    return {
+      applicable: false,
+      passed: true,
+      computedAnswer: null,
+      numericError: null,
+      checks: [],
+      failureSummary: null,
+    };
+  }
+
+  // Extract single-variable objective functions like V(x) = x(12 - 2x)^2, V(r) = 12\pi r - \pi r^3, A(a) = ...
+  interface OptObj {
+    fnSymbol: string;
+    varName: string;
+    rawExpr: string;
+    fn: CompiledMathFn;
+    isPrimarySymbol: boolean;
+  }
+
+  const primarySymbols = new Set(["a", "v", "s", "c", "p", "l", "d"]);
+  const objectives: OptObj[] = [];
+  const seenObj = new Set<string>();
+
+  for (const block of input.stepMathLatex) {
+    for (const line of splitLatexLines(block)) {
+      const cleanedLine = line
+        .replace(/\\(?:quad|qquad)\b/g, ";")
+        .replace(/\\(?:Rightarrow|implies|rightarrow|therefore)/g, ";");
+      for (const seg of cleanedLine.split(";")) {
+        const eqIdx = seg.indexOf("=");
+        if (eqIdx === -1) continue;
+        const lhsPart = seg.slice(0, eqIdx).trim();
+        if (
+          /[A-Za-z]\s*'|\\d?t?frac\s*\{\s*d\^?\{?2\}?\s*[A-Za-z]|d\^?\{?2\}?\s*[A-Za-z]\s*\/\s*d/i.test(
+            lhsPart
+          )
+        ) {
+          continue;
+        }
+
+        const fnMatch =
+          /(?:^|[\s,])([AVSfZDLCP]|Area|Volume)\s*\(\s*(\\theta|θ|[a-zA-Z])\s*\)\s*=(.+)$/i.exec(
+            seg
+          );
+        if (!fnMatch) continue;
+
+        const rawFn = fnMatch[1].toLowerCase();
+        const fnSymbol =
+          rawFn === "area" ? "a" : rawFn === "volume" ? "v" : rawFn;
+        const rawVar = fnMatch[2];
+        const isTheta = rawVar === "\\theta" || rawVar === "θ";
+        const varName = isTheta ? "x" : rawVar.toLowerCase();
+
+        const rhsParts = fnMatch[3]
+          .split(/(?<![<>!=])=(?!=)/)
+          .map((p) =>
+            p
+              .replace(/\\(?:text|mathrm|textbf)\{[^{}]*\}[\s\S]*$/i, "")
+              .replace(/[,.;:]+$/g, "")
+              .trim()
+          )
+          .filter(Boolean);
+
+        for (let idx = rhsParts.length - 1; idx >= 0; idx--) {
+          const rhsRaw = rhsParts[idx];
+          const evalExpr = isTheta
+            ? rhsRaw.replace(/\\theta|θ/g, "x")
+            : rhsRaw;
+          const compiled = compileMathExpression(evalExpr, varName);
+          if (!compiled) continue;
+
+          const probes = [0.4, 0.75, 1.3, 1.9, 2.5, 3.1];
+          const vals = probes.map((p) => compiled(p)).filter(Number.isFinite);
+          if (vals.length < 2) continue;
+          if (Math.max(...vals) - Math.min(...vals) < 1e-6) continue;
+
+          const key = `${fnSymbol}:${varName}:${normalizeMathExpression(evalExpr)}`;
+          if (seenObj.has(key)) continue;
+          seenObj.add(key);
+          objectives.push({
+            fnSymbol,
+            varName,
+            rawExpr: rhsRaw,
+            fn: compiled,
+            isPrimarySymbol: primarySymbols.has(fnSymbol),
+          });
+          break;
+        }
+      }
+    }
+  }
+
+  if (objectives.length === 0) {
+    return {
+      applicable: false,
+      passed: true,
+      computedAnswer: null,
+      numericError: null,
+      checks: [],
+      failureSummary: null,
+    };
+  }
+
+  const objective =
+    objectives.find((o) => o.isPrimarySymbol) ?? objectives[0];
+
+  // Extract explicit physical domain a < var < b or var \in (a, b) if stated
+  const vEsc = objective.varName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  let domain: [number, number] | null = null;
+  const ineqDomainRe = new RegExp(
+    `([+-]?\\d+(?:\\.\\d+)?)\\s*(?:<|\\\\le|\\\\leq|≤)\\s*${vEsc}\\s*(?:<|\\\\le|\\\\leq|≤)\\s*([^,;\\n$\\)]+)`
+  );
+  const ineqMatch = ineqDomainRe.exec(input.combinedSteps);
+  if (ineqMatch) {
+    const lo = evaluateConstantExpression(ineqMatch[1]);
+    const hi = evaluateConstantExpression(
+      ineqMatch[2]
+        .replace(/\\(?:text|mathrm)\{[^{}]*\}/g, " ")
+        .replace(/\b(?:cm|m|units?|since|because|for|where)\b[\s\S]*$/i, "")
+        .trim()
+    );
+    if (lo !== null && hi !== null && hi > lo) {
+      domain = [lo, hi];
+    }
+  }
+
+  // Extract candidate critical points for objective.varName from stepMathLatex
+  const candidates: number[] = [];
+  const varRe = new RegExp(
+    `(?:^|[\\s,;⇒→]|\\\\Rightarrow|\\\\implies)\\b${vEsc}\\s*=\\s*([^,;\\n]+)`,
+    "gi"
+  );
+  for (const block of input.stepMathLatex) {
+    for (const line of splitLatexLines(block)) {
+      for (const m of line.matchAll(varRe)) {
+        const rhs = m[1]
+          .replace(/\\(?:Rightarrow|implies|rightarrow|text|mathrm)[\s\S]*$/i, "")
+          .replace(
+            /\b(?:cm|m|units?|since|because|as|reject|valid|or|and)\b[\s\S]*$/i,
+            ""
+          )
+          .replace(/[.)]+$/g, "")
+          .trim();
+        const val = evaluateConstantExpression(rhs);
+        if (val === null || !Number.isFinite(val)) continue;
+        if (!candidates.some((e) => Math.abs(e - val) < 1e-4)) {
+          candidates.push(val);
+        }
+      }
+    }
+  }
+
+  if (candidates.length === 0) {
+    return {
+      applicable: false,
+      passed: true,
+      computedAnswer: null,
+      numericError: null,
+      checks: [],
+      failureSummary: null,
+    };
+  }
+
+  // Identify stationary points where f'(c) ≈ 0 and filter by concavity & physical domain
+  interface Stationary {
+    c: number;
+    val: number;
+    d2: number | null;
+    inDomain: boolean;
+  }
+
+  const stationaries: Stationary[] = [];
+  for (const c of candidates) {
+    const y = objective.fn(c);
+    const d1 = numericalDerivative(objective.fn, c);
+    if (!Number.isFinite(y) || d1 === null) continue;
+    const scale = Math.max(1, Math.abs(y));
+    if (Math.abs(d1) <= 2e-2 * scale) {
+      const inDomain = domain
+        ? c > domain[0] + 1e-6 && c < domain[1] - 1e-6
+        : true;
+      stationaries.push({
+        c,
+        val: y,
+        d2: numericalSecondDerivative(objective.fn, c),
+        inDomain,
+      });
+    }
+  }
+
+  if (stationaries.length === 0) {
+    return {
+      applicable: false,
+      passed: true,
+      computedAnswer: null,
+      numericError: null,
+      checks: [],
+      failureSummary: null,
+    };
+  }
+
+  const inDomainStationaries = stationaries.filter((s) => s.inDomain);
+  const pool =
+    inDomainStationaries.length > 0 ? inDomainStationaries : stationaries;
+
+  const senseMatches = pool.filter((s) => {
+    if (s.d2 === null || Math.abs(s.d2) < 1e-5) return true;
+    return sense === "max" ? s.d2 < 0 : s.d2 > 0;
+  });
+
+  if (senseMatches.length === 0) {
+    return {
+      applicable: false,
+      passed: true,
+      computedAnswer: null,
+      numericError: null,
+      checks: [],
+      failureSummary: null,
+    };
+  }
+
+  const best = senseMatches.reduce((acc, cur) =>
+    sense === "max"
+      ? cur.val > acc.val
+        ? cur
+        : acc
+      : cur.val < acc.val
+        ? cur
+        : acc
+  );
+
+  // Verify global extremum over explicit physical domain endpoints [lo, hi] when finite
+  const checks: MathCheckItem[] = [];
+  if (domain) {
+    const fLo = objective.fn(domain[0]);
+    const fHi = objective.fn(domain[1]);
+    const beatsEnds =
+      (!Number.isFinite(fLo) ||
+        (sense === "max" ? best.val >= fLo - 1e-4 : best.val <= fLo + 1e-4)) &&
+      (!Number.isFinite(fHi) ||
+        (sense === "max" ? best.val >= fHi - 1e-4 : best.val <= fHi + 1e-4));
+    checks.push({
+      check: "optimization_domain_global_extremum",
+      passed: best.inDomain && beatsEnds,
+      detail:
+        best.inDomain && beatsEnds
+          ? `Verified ${objective.varName} = ${Number(best.c.toFixed(6))} lies in (${domain[0]}, ${domain[1]}) and achieves global ${sense} ≈ ${Number(best.val.toFixed(6))}.`
+          : `Critical point ${objective.varName} = ${Number(best.c.toFixed(6))} failed global ${sense} check on domain (${domain[0]}, ${domain[1]}).`,
+    });
+  }
+
+  const claimedNums = extractOptimizationAnswerNumbers(input.claimedFinalAnswer);
+  if (claimedNums.length === 0) {
+    return {
+      applicable: false,
+      passed: true,
+      computedAnswer: null,
+      numericError: null,
+      checks,
+      failureSummary: null,
+    };
+  }
+
+  // If the prompt only asked for the dimension (not the max/min value) and finalAnswer only states c, allow it
+  const promptAsksOptimalValue =
+    /\b(find\s+the\s+(?:max(?:imum)?|min(?:imum)?)|max(?:imum)?\s+(?:volume|area|value|profit|surface)|min(?:imum)?\s+(?:volume|area|value|cost|surface|distance)|largest\s+area|greatest\s+volume)\b/i.test(
+      lowPrompt
+    ) ||
+    /\b(volume|area|cm\^?[23]|sq\.?\s*units?|square\s+units?|cubic\s+units?)\b/i.test(
+      input.claimedFinalAnswer
+    );
+
+  if (
+    !promptAsksOptimalValue &&
+    claimedNums.length === 1 &&
+    Math.abs(claimedNums[0] - best.c) <= 2e-2 * Math.max(1, Math.abs(best.c))
+  ) {
+    return {
+      applicable: true,
+      passed: true,
+      computedAnswer: `${objective.varName} = ${Number(best.c.toFixed(6))}`,
+      numericError: Math.abs(claimedNums[0] - best.c),
+      checks,
+      failureSummary: null,
+    };
+  }
+
+  const expectedCandidates = [best.val];
+  // If only an auxiliary squared objective (e.g. Z(x) = [A(x)]^2) was extracted, also accept sqrt(best.val)
+  if (!objective.isPrimarySymbol && best.val > 0) {
+    expectedCandidates.push(Math.sqrt(best.val));
+  }
+
+  let bestErr = Infinity;
+  let matched = false;
+  for (const exp of expectedCandidates) {
+    for (const claimed of claimedNums) {
+      const err = Math.abs(claimed - exp);
+      if (err < bestErr) bestErr = err;
+      if (err <= 2e-2 * Math.max(1, Math.abs(exp))) {
+        matched = true;
+      }
+    }
+  }
+
+  const expectedFmt = Number(best.val.toFixed(6));
+  const critFmt = Number(best.c.toFixed(6));
+
+  checks.push({
+    check: "optimization_objective_final_answer_match",
+    passed: matched,
+    detail: matched
+      ? `Verified finalAnswer matches evaluating "${objective.rawExpr}" at ${objective.varName} = ${critFmt} (value = ${expectedFmt}).`
+      : `FAILED: Claimed finalAnswer "${input.claimedFinalAnswer}" contradicts substituting ${objective.varName} = ${critFmt} into "${objective.rawExpr}", which evaluates to ${expectedFmt}.`,
+  });
+
+  if (!matched) {
+    return {
+      applicable: true,
+      passed: false,
+      computedAnswer: `${expectedFmt} (at ${objective.varName} = ${critFmt})`,
+      numericError: Number.isFinite(bestErr) ? bestErr : null,
+      checks,
+      failureSummary: `Final answer "${input.claimedFinalAnswer}" is arithmetically inconsistent with the derived objective "${objective.rawExpr}" at critical point ${objective.varName} = ${critFmt}: exact substitution gives ${expectedFmt} (second derivative = ${best.d2 !== null ? Number(best.d2.toFixed(4)) : "n/a"}). Recompute the substitution carefully so the final answer matches ${expectedFmt}.`,
+    };
+  }
+
+  return {
+    applicable: true,
+    passed: true,
+    computedAnswer: `${expectedFmt} (at ${objective.varName} = ${critFmt})`,
+    numericError: Number.isFinite(bestErr) ? bestErr : null,
+    checks,
+    failureSummary: null,
+  };
+}
+
 function checkSubstitutionDomainWarnings(
   problem: ParsedMathProblem,
   combinedStepsText: string
@@ -2120,7 +2832,12 @@ export function validateMathSolution(
   if (ellipseSpec) {
     const expectedAnswerStr = `${ellipseSpec.maxArea} sq units (at θ = π/4)`;
     const claimedValues = claimedRaw
-      ? extractClaimedNumericValues(claimedRaw, combinedSteps)
+      ? Array.from(
+          new Set([
+            ...extractClaimedNumericValues(claimedRaw, combinedSteps),
+            ...extractOptimizationAnswerNumbers(claimedRaw),
+          ])
+        )
       : [];
 
     const bestErr =
@@ -2207,6 +2924,46 @@ export function validateMathSolution(
         retried: Boolean(input.retried),
         verifiedAt: now,
       };
+    }
+
+    if (claimedRaw && stepLatex.length > 0) {
+      const optAudit = validateGeneralOptimizationConsistency({
+        problemText: input.problemText,
+        claimedFinalAnswer: claimedRaw,
+        stepMathLatex: stepLatex,
+        combinedSteps,
+      });
+      if (optAudit.applicable) {
+        checks.push(...optAudit.checks);
+        if (!optAudit.passed) {
+          return {
+            status: "failed_validation",
+            summary:
+              optAudit.failureSummary ??
+              `Final answer "${claimedRaw}" does not match derived optimization objective.`,
+            problemType: "single_var_optimization",
+            claimedAnswer: claimedRaw,
+            computedAnswer: optAudit.computedAnswer,
+            numericError: optAudit.numericError,
+            checks,
+            warnings,
+            retried: Boolean(input.retried),
+            verifiedAt: now,
+          };
+        }
+        return {
+          status: "verified",
+          summary: `Independently verified optimization objective substitution: ${optAudit.computedAnswer}.`,
+          problemType: "single_var_optimization",
+          claimedAnswer: claimedRaw,
+          computedAnswer: optAudit.computedAnswer,
+          numericError: optAudit.numericError,
+          checks,
+          warnings,
+          retried: Boolean(input.retried),
+          verifiedAt: now,
+        };
+      }
     }
 
     return {
