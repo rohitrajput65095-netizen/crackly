@@ -160,25 +160,151 @@ function escapeHtml(raw: string): string {
     .replace(/'/g, "&#39;");
 }
 
-function formatRichHtml(raw: string): string {
-  const escaped = escapeHtml(raw);
+function stripStepPrefix(heading: string): string {
+  return heading
+    .trim()
+    .replace(/^(?:step\s*\d+\s*[:.\-–—]\s*|\d+\s*[.):\-–—]\s*)/i, "")
+    .trim();
+}
+
+function formatInlineProse(segment: string): string {
+  const escaped = escapeHtml(segment);
   return escaped
     .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
     .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/([A-Za-z0-9)\]])\^\{([^{}]+)\}/g, "$1<sup>$2</sup>")
+    .replace(/([A-Za-z0-9)\]])\^(-?\d+(?:\/\d+)?)/g, "$1<sup>$2</sup>")
     .replace(/\n/g, "<br/>");
 }
 
-function dedupeStrings(items: Array<string | null | undefined>): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const item of items) {
-    const clean = item?.trim();
-    if (!clean) continue;
-    const key = clean.toLowerCase().replace(/\s+/g, " ");
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(clean);
+function formatRichHtml(raw: string): string {
+  const parts = raw.split(/(\$\$[\s\S]+?\$\$|\$[^$\n]+\$)/g);
+  return parts
+    .map((part) => {
+      if (
+        (part.startsWith("$$") && part.endsWith("$$")) ||
+        (part.startsWith("$") && part.endsWith("$"))
+      ) {
+        return escapeHtml(part);
+      }
+      return formatInlineProse(part);
+    })
+    .join("");
+}
+
+function prepareDisplayLatex(raw: string): string {
+  const stripped = raw
+    .trim()
+    .replace(/^\$\$|\$\$$/g, "")
+    .replace(/^\$|\$$/g, "")
+    .trim();
+  if (!stripped) return "";
+  if (
+    !/\\begin\{/.test(stripped) &&
+    /\r?\n/.test(stripped) &&
+    !/\\\\/.test(stripped)
+  ) {
+    const lines = stripped
+      .split(/\r?\n+/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (lines.length > 1) {
+      return `\\begin{aligned} ${lines.join(" \\\\ ")} \\end{aligned}`;
+    }
   }
+  return stripped;
+}
+
+function formatTableFormula(raw: string | null | undefined): string {
+  if (!raw || !raw.trim()) return "—";
+  const trimmed = raw.trim();
+  if (trimmed.includes("$")) return formatRichHtml(trimmed);
+  if (/\\[a-zA-Z]+|[_^{}]/.test(trimmed)) {
+    const singleLine = trimmed
+      .replace(/\\begin\{[a-z*]+\}|\\end\{[a-z*]+\}/gi, "")
+      .split(/\\\\|\r?\n/)
+      .map((s) => s.replace(/&/g, " ").trim())
+      .filter(Boolean)
+      .slice(0, 2)
+      .join(",\\; ");
+    if (singleLine) {
+      return escapeHtml(`$${singleLine}$`);
+    }
+  }
+  return formatRichHtml(trimmed);
+}
+
+function normalizeFingerprint(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/\*\*|`|[$]/g, "")
+    .replace(/\\(?:text|mathrm|frac|dfrac|tfrac|left|right)\b/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function buildCleanStepBullets(step: LessonStep, maxItems = 5): string[] {
+  const excluded = new Set<string>();
+  const addExcluded = (s?: string | null) => {
+    if (!s) return;
+    const fp = normalizeFingerprint(s);
+    if (fp) excluded.add(fp);
+  };
+  addExcluded(step.explanation);
+  addExcluded(step.takeaway);
+
+  const candidates: Array<string | null | undefined> = [
+    ...step.noteBullets,
+    ...step.boardLines,
+    ...step.microBreakdown,
+    ...(step.beats
+      ?.filter((b) => {
+        const lbl = (b.label ?? "").trim().toLowerCase();
+        return (
+          lbl !== "key takeaway" &&
+          lbl !== "takeaway" &&
+          lbl !== "exam takeaway"
+        );
+      })
+      .map((b) => (b.label ? `**${b.label}:** ${b.text}` : b.text)) ?? []),
+  ];
+
+  const out: string[] = [];
+  const seen: string[] = [];
+
+  for (const raw of candidates) {
+    const clean = raw?.trim();
+    if (!clean) continue;
+
+    const withoutLabel = clean.replace(
+      /^(?:\*\*)?(?:key\s+takeaway|exam\s+takeaway|takeaway)(?:\*\*)?\s*:\s*/i,
+      ""
+    );
+    const fp = normalizeFingerprint(withoutLabel);
+    if (!fp) continue;
+    if (excluded.has(fp)) continue;
+
+    const isDupOfExcluded = Array.from(excluded).some(
+      (ex) =>
+        ex.length > 16 &&
+        fp.length > 16 &&
+        (ex.includes(fp) || fp.includes(ex))
+    );
+    if (isDupOfExcluded) continue;
+
+    const isDupOfSeen = seen.some(
+      (s) =>
+        s === fp ||
+        (s.length > 16 && fp.includes(s)) ||
+        (fp.length > 16 && s.includes(fp))
+    );
+    if (isDupOfSeen) continue;
+
+    seen.push(fp);
+    out.push(clean);
+    if (out.length >= maxItems) break;
+  }
+
   return out;
 }
 
@@ -310,23 +436,23 @@ export function buildPlainTextNotes(record: LessonRecordItem): string {
 
   lines.push("2. DETAILED STEP-BY-STEP THEORY");
   plan.steps.forEach((step) => {
-    lines.push(`\nStep ${step.stepNumber}: ${step.boardHeading}`);
+    lines.push(`\nStep ${step.stepNumber}: ${stripStepPrefix(step.boardHeading)}`);
     lines.push(step.explanation);
     if (step.whyThisStep) lines.push(`Why it matters: ${step.whyThisStep}`);
     if (step.realLifeExample) lines.push(`Simple Example: ${step.realLifeExample}`);
     if (step.mathLatex || step.highlightFormula) {
       lines.push(`Formula: ${step.mathLatex || step.highlightFormula}`);
     }
-    const detailedPoints = dedupeStrings([
-      ...step.noteBullets,
-      ...step.boardLines,
-      ...step.microBreakdown,
-      ...(step.beats?.map((b) => b.text) ?? []),
-    ]);
+    const detailedPoints = buildCleanStepBullets(step, 5);
     detailedPoints.forEach((pt) => lines.push(`  • ${pt}`));
     if (step.takeaway) lines.push(`Key Takeaway: ${step.takeaway}`);
   });
   lines.push("");
+
+  if (plan.finalAnswer) {
+    lines.push(`FINAL ANSWER: ${plan.finalAnswer}`);
+    lines.push("");
+  }
 
   if (plan.diagramLabels.length > 0) {
     lines.push("3. DIAGRAM PARTS & ROLES");
@@ -383,33 +509,54 @@ function buildPrintablePdfHtml(
     year: "numeric",
   });
 
-  const recapRows =
+  const rawRecapRows =
     plan.recapRows && plan.recapRows.length > 0
       ? plan.recapRows
-      : plan.examNotes.flowSummary.map((line, i) => ({
-          concept: `Point ${i + 1}`,
-          keyPoint: line,
-          formulaOrExample: plan.examNotes.keyFormulas[i] ?? null,
-        }));
+      : plan.examNotes.flowSummary.length > 0
+        ? plan.examNotes.flowSummary.map((line, i) => ({
+            concept: plan.steps[i]
+              ? stripStepPrefix(plan.steps[i].boardHeading)
+              : `Step ${i + 1}`,
+            keyPoint: line,
+            formulaOrExample:
+              plan.examNotes.keyFormulas[i] ??
+              plan.steps[i]?.highlightFormula ??
+              plan.steps[i]?.mathLatex ??
+              null,
+          }))
+        : plan.steps.map((st, i) => ({
+            concept: stripStepPrefix(st.boardHeading) || `Step ${st.stepNumber}`,
+            keyPoint: st.takeaway || st.explanation,
+            formulaOrExample:
+              st.highlightFormula ??
+              st.mathLatex ??
+              plan.examNotes.keyFormulas[i] ??
+              null,
+          }));
+
+  const recapRows = rawRecapRows.map((r, i) => ({
+    concept: r.concept,
+    keyPoint: r.keyPoint,
+    formulaOrExample:
+      r.formulaOrExample?.trim() ||
+      plan.examNotes.keyFormulas[i]?.trim() ||
+      plan.steps[i]?.highlightFormula?.trim() ||
+      plan.steps[i]?.mathLatex?.trim() ||
+      null,
+  }));
 
   const stepsHtml = plan.steps
     .map((step) => {
-      const mergedPoints = dedupeStrings([
-        ...step.noteBullets,
-        ...step.boardLines,
-        ...step.microBreakdown,
-        ...(step.beats
-          ?.filter((b) => b.text.trim() !== step.explanation.trim())
-          .map((b) => (b.label ? `**${b.label}:** ${b.text}` : b.text)) ?? []),
-      ]);
-
+      const mergedPoints = buildCleanStepBullets(step, 5);
       const formulaStr = step.mathLatex || step.highlightFormula;
+      const preparedLatex = formulaStr ? prepareDisplayLatex(formulaStr) : "";
+      const cleanHeading = stripStepPrefix(step.boardHeading);
 
       return `
         <div class="step-block">
           <div class="step-head">
             <span class="step-num">Step ${step.stepNumber}</span>
-            <h3>${formatRichHtml(step.boardHeading)}</h3>
+            <h3>${formatRichHtml(cleanHeading || step.boardHeading)}</h3>
           </div>
 
           <p class="step-main">${formatRichHtml(step.explanation)}</p>
@@ -423,10 +570,8 @@ function buildPrintablePdfHtml(
           }
 
           ${
-            formulaStr
-              ? `<div class="formula-box">$$${escapeHtml(
-                  formulaStr.replace(/^\$\$|\$\$$/g, "")
-                )}$$</div>`
+            preparedLatex
+              ? `<div class="formula-box">$$${escapeHtml(preparedLatex)}$$</div>`
               : ""
           }
 
@@ -576,6 +721,59 @@ function buildPrintablePdfHtml(
       `
       : "";
 
+  const hasExamPrepContent = Boolean(
+    plan.examNotes.examAnswer ||
+      plan.examNotes.keyFormulas.length > 0 ||
+      plan.examNotes.memoryTrick ||
+      plan.examNotes.commonMistakes.length > 0 ||
+      plan.examNotes.boardExamTip
+  );
+
+  const examPrepHtml = hasExamPrepContent
+    ? `
+      <section class="section avoid-break">
+        <h2>Full-Marks Exam Preparation</h2>
+        ${
+          plan.examNotes.examAnswer
+            ? `<div class="sub-box"><strong>Model Board Answer:</strong><p>${formatRichHtml(
+                plan.examNotes.examAnswer
+              )}</p></div>`
+            : ""
+        }
+        ${
+          plan.examNotes.keyFormulas.length > 0
+            ? `<p><strong>Important Formulas:</strong></p>
+              <ul class="detail-list">${plan.examNotes.keyFormulas
+                .map((f) => `<li>${formatRichHtml(f)}</li>`)
+                .join("")}</ul>`
+            : ""
+        }
+        ${
+          plan.examNotes.memoryTrick
+            ? `<p class="example-note"><strong>Memory Trick:</strong> ${formatRichHtml(
+                plan.examNotes.memoryTrick
+              )}</p>`
+            : ""
+        }
+        ${
+          plan.examNotes.commonMistakes.length > 0
+            ? `<p><strong>Common Exam Mistakes to Avoid:</strong></p>
+              <ul class="detail-list">${plan.examNotes.commonMistakes
+                .map((m) => `<li>${formatRichHtml(m)}</li>`)
+                .join("")}</ul>`
+            : ""
+        }
+        ${
+          plan.examNotes.boardExamTip
+            ? `<p class="takeaway-line"><strong>Full-Marks Tip:</strong> ${formatRichHtml(
+                plan.examNotes.boardExamTip
+              )}</p>`
+            : ""
+        }
+      </section>
+    `
+    : "";
+
   const recapHtml =
     recapRows.length > 0
       ? `
@@ -586,7 +784,7 @@ function buildPrintablePdfHtml(
               <tr>
                 <th style="width:24%">Concept</th>
                 <th>Key Point</th>
-                <th style="width:26%">Formula / Example</th>
+                <th style="width:30%">Formula / Example</th>
               </tr>
             </thead>
             <tbody>
@@ -596,7 +794,7 @@ function buildPrintablePdfHtml(
                   <tr>
                     <td><strong>${formatRichHtml(r.concept)}</strong></td>
                     <td>${formatRichHtml(r.keyPoint)}</td>
-                    <td>${r.formulaOrExample ? formatRichHtml(r.formulaOrExample) : "—"}</td>
+                    <td>${formatTableFormula(r.formulaOrExample)}</td>
                   </tr>`
                 )
                 .join("")}
@@ -924,48 +1122,7 @@ function buildPrintablePdfHtml(
 
   ${workedHtml}
   ${comparisonHtml}
-
-  <section class="section avoid-break">
-    <h2>Full-Marks Exam Preparation</h2>
-    ${
-      plan.examNotes.examAnswer
-        ? `<div class="sub-box"><strong>Model Board Answer:</strong><p>${formatRichHtml(
-            plan.examNotes.examAnswer
-          )}</p></div>`
-        : ""
-    }
-    ${
-      plan.examNotes.keyFormulas.length > 0
-        ? `<p><strong>Important Formulas:</strong></p>
-          <ul class="detail-list">${plan.examNotes.keyFormulas
-            .map((f) => `<li>${formatRichHtml(f)}</li>`)
-            .join("")}</ul>`
-        : ""
-    }
-    ${
-      plan.examNotes.memoryTrick
-        ? `<p class="example-note"><strong>Memory Trick:</strong> ${formatRichHtml(
-            plan.examNotes.memoryTrick
-          )}</p>`
-        : ""
-    }
-    ${
-      plan.examNotes.commonMistakes.length > 0
-        ? `<p><strong>Common Exam Mistakes to Avoid:</strong></p>
-          <ul class="detail-list">${plan.examNotes.commonMistakes
-            .map((m) => `<li>${formatRichHtml(m)}</li>`)
-            .join("")}</ul>`
-        : ""
-    }
-    ${
-      plan.examNotes.boardExamTip
-        ? `<p class="takeaway-line"><strong>Full-Marks Tip:</strong> ${formatRichHtml(
-            plan.examNotes.boardExamTip
-          )}</p>`
-        : ""
-    }
-  </section>
-
+  ${examPrepHtml}
   ${recapHtml}
 
   ${
@@ -1326,16 +1483,17 @@ export function NotesDrawer({
                     </p>
 
                     {plan.steps.map((step) => {
-                      const detailedLines = dedupeStrings([
-                        ...step.noteBullets,
-                        ...step.boardLines,
-                        ...step.microBreakdown,
-                      ]);
+                      const detailedLines = buildCleanStepBullets(step, 5);
                       return (
                         <div key={step.stepNumber} className="space-y-2.5 pt-4">
                           <h3 className="font-serif text-base font-semibold italic text-[#FBF2E3]">
                             {step.stepNumber}.{" "}
-                            <MathText text={step.boardHeading} />
+                            <MathText
+                              text={
+                                stripStepPrefix(step.boardHeading) ||
+                                step.boardHeading
+                              }
+                            />
                           </h3>
 
                           <p className="text-[13.5px] leading-relaxed text-[#E4DFD4]">
