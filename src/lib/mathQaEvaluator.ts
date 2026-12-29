@@ -582,6 +582,86 @@ interface ObjectiveCandidate {
   varName: string;
   rawExpr: string;
   fn: (x: number) => number;
+  isSquaredProxy: boolean;
+  explicitArg: boolean;
+}
+
+function inferSingleVariableName(rawExpr: string): string | null {
+  const norm = normalizeLatexExpr(rawExpr);
+  if (!norm) return null;
+
+  const vars = new Set<string>();
+  const allowedSingleVars = new Set([
+    "x",
+    "r",
+    "h",
+    "a",
+    "t",
+    "y",
+    "w",
+    "b",
+    "u",
+  ]);
+
+  let i = 0;
+  while (i < norm.length) {
+    if (/[a-zA-Z]/.test(norm[i])) {
+      let end = i + 1;
+      while (end < norm.length && /[a-zA-Z]/.test(norm[end])) end += 1;
+      const ident = norm.slice(i, end).toLowerCase();
+      i = end;
+
+      if (ident === "pi" || ident === "e" || MATH_FUNCS.has(ident)) {
+        continue;
+      }
+      if (ident === "theta" || ident === "pitheta") {
+        vars.add("theta");
+        continue;
+      }
+      if (
+        ident.startsWith("pi") &&
+        ident.length === 3 &&
+        allowedSingleVars.has(ident.slice(2))
+      ) {
+        vars.add(ident.slice(2));
+        continue;
+      }
+      if (ident.length === 1 && allowedSingleVars.has(ident)) {
+        vars.add(ident);
+        continue;
+      }
+      if (ident.startsWith("theta") && MATH_FUNCS.has(ident.slice(5))) {
+        vars.add("theta");
+        continue;
+      }
+      if (ident.endsWith("theta") && MATH_FUNCS.has(ident.slice(0, -5))) {
+        vars.add("theta");
+        continue;
+      }
+      if (
+        ident.length > 1 &&
+        allowedSingleVars.has(ident[0]) &&
+        MATH_FUNCS.has(ident.slice(1))
+      ) {
+        vars.add(ident[0]);
+        continue;
+      }
+      if (
+        ident.length > 1 &&
+        allowedSingleVars.has(ident.slice(-1)) &&
+        MATH_FUNCS.has(ident.slice(0, -1))
+      ) {
+        vars.add(ident.slice(-1));
+        continue;
+      }
+      return null;
+    } else {
+      i += 1;
+    }
+  }
+
+  if (vars.size !== 1) return null;
+  return Array.from(vars)[0];
 }
 
 function extractObjectiveCandidates(
@@ -594,7 +674,7 @@ function extractObjectiveCandidates(
   for (const line of lines) {
     const segments = line
       .split(
-        /(?:,\s*|\s+)(?=(?:\\d?t?frac\s*\{\s*d\^?\{?2\}?\s*[A-Za-z]|d\^?\{?2\}?\s*[A-Za-z]\s*\/\s*d|[A-Za-z]\s*'|\\Rightarrow|\\implies|\\therefore))/i
+        /(?:,\s*|\s+)(?=(?:\\d?t?frac\s*\{\s*d\^?\{?2\}?\s*[A-Za-z]|d\^?\{?2\}?\s*[A-Za-z]\s*\/\s*d|[A-Za-z]\s*(?:'|\^?\s*\{?\s*\\prime\s*\}?)|\\Rightarrow|\\implies|\\therefore))/i
       )
       .map((s) => s.trim())
       .filter(Boolean);
@@ -605,26 +685,46 @@ function extractObjectiveCandidates(
 
       const lhsPart = seg.slice(0, eqIdx).trim();
       if (
-        /[A-Za-z]\s*'|\\d?t?frac\s*\{\s*d\^?\{?2\}?\s*[A-Za-z]|d\^?\{?2\}?\s*[A-Za-z]\s*\/\s*d/i.test(
+        /[A-Za-z]\s*(?:'|\^?\s*\{?\s*\\prime\s*\}?)|\\d?t?frac\s*\{\s*d(?:\^?\{?2\}?)?\s*[A-Za-z]|d(?:\^?\{?2\}?)?\s*[A-Za-z]\s*\/\s*d/i.test(
           lhsPart
         )
       ) {
         continue;
       }
 
-      const fnMatch =
-        /(?:^|[\s,])([AVSfZDL]|Area|Volume)\s*\(\s*(\\theta|θ|[a-zA-Z])\s*\)\s*=(.+)$/i.exec(
+      // Case-sensitive for single letters (A,V,S,Z,D,L,f,F) so quotient-rule helpers like v(a) or d(a) are skipped.
+      const explicitFnMatch =
+        /(?:^|[\s,])([AVSZDLfF]|[Aa]rea|[Vv]olume)(\s*\^\s*\{?\s*2\s*\}?)?\s*\(\s*(\\theta|θ|[a-zA-Z])\s*\)\s*=(.+)$/.exec(
           seg
         );
-      if (!fnMatch) continue;
+      const bareFnMatch = !explicitFnMatch
+        ? /(?:^|[\s,])([AVSZDL]|[Aa]rea|[Vv]olume)(\s*\^\s*\{?\s*2\s*\}?)?\s*=(.+)$/.exec(
+            seg
+          )
+        : null;
 
-      const rawFn = fnMatch[1].toLowerCase();
+      if (!explicitFnMatch && !bareFnMatch) continue;
+
+      const rawFn = (explicitFnMatch ? explicitFnMatch[1] : bareFnMatch![1]).toLowerCase();
+      const sqLhs = Boolean(explicitFnMatch ? explicitFnMatch[2] : bareFnMatch![2]);
+      const explicitArg = Boolean(explicitFnMatch);
       const fnSymbol =
         rawFn === "area" ? "a" : rawFn === "volume" ? "v" : rawFn;
-      const varToken =
-        fnMatch[2] === "\\theta" || fnMatch[2] === "θ" ? "theta" : fnMatch[2];
+      const rhsFull = explicitFnMatch ? explicitFnMatch[4] : bareFnMatch![3];
+      const explicitVarToken = explicitFnMatch
+        ? explicitFnMatch[3] === "\\theta" || explicitFnMatch[3] === "θ"
+          ? "theta"
+          : explicitFnMatch[3]
+        : null;
 
-      const rhsParts = fnMatch[3]
+      const isSquaredProxy =
+        sqLhs ||
+        fnSymbol === "z" ||
+        /(?:^|[\s=(])(?:[AVDL]|[Aa]rea|[Vv]olume)\s*(?:\([^)]*\))?\s*\^\s*\{?\s*2\s*\}?/.test(
+          rhsFull
+        );
+
+      const rhsParts = rhsFull
         .split(/(?<![<>!=])=(?!=)/)
         .map((p) =>
           p
@@ -641,6 +741,9 @@ function extractObjectiveCandidates(
 
       for (let idx = rhsParts.length - 1; idx >= 0; idx--) {
         const rhs = rhsParts[idx];
+        const varToken = explicitVarToken ?? inferSingleVariableName(rhs);
+        if (!varToken) continue;
+
         const compiled = compileSingleVar(rhs, varToken);
         if (!compiled) continue;
 
@@ -651,16 +754,79 @@ function extractObjectiveCandidates(
         if (finite.length < 2) continue;
         if (Math.max(...finite) - Math.min(...finite) < 1e-6) continue;
 
-        const key = `${fnSymbol}:${varToken}:${normalizeLatexExpr(rhs)}`;
+        const key = `${fnSymbol}:${varToken}:${isSquaredProxy ? "sq" : "lin"}:${normalizeLatexExpr(rhs)}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        found.push({ fnSymbol, varName: varToken, rawExpr: rhs, fn: compiled });
+        found.push({
+          fnSymbol,
+          varName: varToken,
+          rawExpr: rhs,
+          fn: compiled,
+          isSquaredProxy,
+          explicitArg,
+        });
         break;
       }
     }
   }
 
   return found;
+}
+
+function selectPrimaryObjective(
+  objectives: ObjectiveCandidate[],
+  prompt: string
+): ObjectiveCandidate | null {
+  if (objectives.length === 0) return null;
+  if (objectives.length === 1) return objectives[0];
+
+  const low = prompt.toLowerCase();
+  const wantsSurfaceArea = /\bsurface\s+area\b/.test(low);
+  const wantsVolume = /\bvolume\b/.test(low);
+  const wantsArea = /\barea\b/.test(low) && !wantsSurfaceArea;
+  const wantsDistance = /\b(distance|length|perimeter|hypotenuse)\b/.test(low);
+
+  const scoreCandidate = (cand: ObjectiveCandidate, idx: number): number => {
+    let score = 0;
+    const sym = cand.fnSymbol;
+
+    if (wantsVolume) {
+      if (sym === "v") score += 100;
+      else if (cand.isSquaredProxy || sym === "z") score += 70;
+      else if (sym === "f") score += 30;
+    } else if (wantsSurfaceArea) {
+      if (sym === "s" || sym === "a") score += 100;
+      else if (cand.isSquaredProxy || sym === "z") score += 70;
+      else if (sym === "f") score += 30;
+    } else if (wantsArea) {
+      if (sym === "a") score += 100;
+      else if (cand.isSquaredProxy || sym === "z") score += 80;
+      else if (sym === "f") score += 30;
+    } else if (wantsDistance) {
+      if (sym === "d" || sym === "l") score += 100;
+      else if (cand.isSquaredProxy || sym === "z" || sym === "s") score += 85;
+      else if (sym === "f") score += 30;
+    } else {
+      if (sym === "f") score += 80;
+      else score += 60;
+    }
+
+    if (cand.explicitArg) score += 8;
+    if (!cand.isSquaredProxy) score += 5;
+    score -= idx * 0.01;
+    return score;
+  };
+
+  let best = objectives[0];
+  let bestScore = scoreCandidate(best, 0);
+  for (let i = 1; i < objectives.length; i++) {
+    const sc = scoreCandidate(objectives[i], i);
+    if (sc > bestScore) {
+      best = objectives[i];
+      bestScore = sc;
+    }
+  }
+  return best;
 }
 
 function extractCriticalPointCandidates(
@@ -712,21 +878,30 @@ function extractNumericClaimsFromAnswer(
     if (!values.some((e) => Math.abs(e - v) < 1e-4)) values.push(v);
   };
 
-  // 1. Evaluate delimited LaTeX spans directly (strip \text{...} units first)
-const mathSpans = raw.matchAll(/\$\$([\s\S]+?)\$\$|\$([^$]+)\$/g);
-for (const m of mathSpans) {
-  const span = (m[1] ?? m[2] ?? "")
-    .replace(/\\(?:text|mathrm)\{[^{}]*\}/g, " ")
-    .replace(/\^\s*\{?\s*[23]\s*\}?(?=\s*$)/g, "")
-    .trim();
-  for (const seg of span.split(/(?:=|\bor\b|,|;)/i)) {
-    push(evalConstExpr(seg.trim()));
+  // 1. Evaluate delimited LaTeX spans directly (strip \text{...} units & unit exponents first)
+  const mathSpans = raw.matchAll(/\$\$([\s\S]+?)\$\$|\$([^$]+)\$/g);
+  for (const m of mathSpans) {
+    const span = (m[1] ?? m[2] ?? "")
+      .replace(
+        /\\(?:text|mathrm)\{[^{}]*\}\s*(?:\^\s*\{?\s*[23]\s*\}?)?/g,
+        " "
+      )
+      .replace(/\b(?:cm|mm|m|km|ft|in|units?)\s*\^\s*\{?\s*[23]\s*\}?/gi, " ")
+      .replace(/\^\s*\{?\s*[23]\s*\}?(?=\s*$)/g, "")
+      .trim();
+    for (const seg of span.split(/(?:=|\bor\b|,|;)/i)) {
+      push(evalConstExpr(seg.trim()));
+    }
   }
-}
 
   const cleaned = raw
     .replace(/\$\$?/g, " ")
+    .replace(
+      /\\(?:text|mathrm)\{\s*(?:sq\.?\s*units?|square\s+units?|cubic\s+units?|cm|mm|m|km|ft|in|units?)\s*\}\s*(?:\^\s*\{?\s*[23]\s*\}?)?/gi,
+      " "
+    )
     .replace(/\\(?:text|mathrm)\{([^{}]*)\}/g, " $1 ")
+    .replace(/\b(?:cm|mm|m|km|ft|in|units?)\s*\^\s*\{?\s*[23]\s*\}?/gi, " ")
     .replace(/[\u2212\u2013\u2014]/g, "-");
 
   // 2. Explicit "= <expr>" or "is <expr>" chunks (stopping before "or" / units)
@@ -959,7 +1134,7 @@ export function evaluateMathLessonQa(input: MathQaInput): MathQaReport {
 
     if (optimizationSense !== "none" && !isUnbounded) {
       const hasFirstDeriv =
-        /\\frac\s*\{\s*d[A-Za-z]\s*\}\s*\{\s*d|[A-Za-z]\s*'\s*\(|derivative|differentiate/i.test(
+        /\\frac\s*\{\s*d[A-Za-z]\s*\}\s*\{\s*d|[A-Za-z]\s*(?:'|\^?\s*\{?\s*\\prime\s*\}?)\s*\(|derivative|differentiate/i.test(
           allStepText
         );
       addCheck(
@@ -992,7 +1167,7 @@ export function evaluateMathLessonQa(input: MathQaInput): MathQaReport {
   // 3. DERIVATION & CALCULUS CONSISTENCY (GENERIC NUMERICAL VERIFICATION)
   // -------------------------------------------------------------------------
   const objectives = extractObjectiveCandidates(stepMathLatex);
-  const primaryObjective = objectives[0] ?? null;
+  const primaryObjective = selectPrimaryObjective(objectives, prompt);
   const criticalCandidates = primaryObjective
     ? extractCriticalPointCandidates(stepMathLatex, primaryObjective.varName)
     : [];
@@ -1000,19 +1175,21 @@ export function evaluateMathLessonQa(input: MathQaInput): MathQaReport {
     lesson.finalAnswer
   );
 
-  // Detect conflicting objective functions for the same function symbol & variable across steps
-  if (objectives.length >= 2) {
-    const base = objectives[0];
+  // Detect conflicting objective functions for the same function symbol, variable & proxy type across steps
+  if (primaryObjective && objectives.length >= 2) {
     const sameVarOthers = objectives.filter(
-      (o, idx) =>
-        idx > 0 && o.varName === base.varName && o.fnSymbol === base.fnSymbol
+      (o) =>
+        o !== primaryObjective &&
+        o.varName === primaryObjective.varName &&
+        o.fnSymbol === primaryObjective.fnSymbol &&
+        o.isSquaredProxy === primaryObjective.isSquaredProxy
     );
     const probes = [0.7, 1.3, 2.1, 3.4];
     for (const other of sameVarOthers) {
       let mismatch = false;
       let tested = 0;
       for (const p of probes) {
-        const a = base.fn(p);
+        const a = primaryObjective.fn(p);
         const b = other.fn(p);
         if (!Number.isFinite(a) || !Number.isFinite(b)) continue;
         tested += 1;
@@ -1026,7 +1203,7 @@ export function evaluateMathLessonQa(input: MathQaInput): MathQaReport {
           "calculus_consistency",
           false,
           "error",
-          `Conflicting objective functions for ${base.varName} across steps: "${base.rawExpr}" vs "${other.rawExpr}".`
+          `Conflicting objective functions for ${primaryObjective.varName} across steps: "${primaryObjective.rawExpr}" vs "${other.rawExpr}".`
         );
       }
     }
@@ -1106,6 +1283,11 @@ export function evaluateMathLessonQa(input: MathQaInput): MathQaReport {
   // -------------------------------------------------------------------------
   // 4. FINAL ANSWER FOLLOWS DERIVATION
   // -------------------------------------------------------------------------
+  const lessonUsesSquaredProxy =
+    /\b(?:[A-Za-z]\s*(?:\([^)]*\))?\s*=\s*(?:\[|\()?\s*[AVDL](?:\([^)]*\))?\s*(?:\]|\))?\s*\^\s*\{?\s*2\s*\}?|[AVDL]\s*\^\s*\{?\s*2\s*\}?\s*=|squar(?:e|ing)\s+(?:both\s+sides|the\s+(?:area|distance|objective|function)))\b/i.test(
+      allStepText
+    );
+
   if (
     primaryObjective &&
     matchedCriticalPoint !== null &&
@@ -1114,16 +1296,25 @@ export function evaluateMathLessonQa(input: MathQaInput): MathQaReport {
   ) {
     const derivedOptValue = primaryObjective.fn(matchedCriticalPoint);
     if (Number.isFinite(derivedOptValue)) {
-      const matchesDerived = claimedFinalNumbers.some((n) =>
+      const directMatch = claimedFinalNumbers.some((n) =>
         approxEq(n, derivedOptValue, 2e-2)
       );
+      const sqrtMatch =
+        (primaryObjective.isSquaredProxy || lessonUsesSquaredProxy) &&
+        derivedOptValue >= 0 &&
+        claimedFinalNumbers.some((n) =>
+          approxEq(n, Math.sqrt(derivedOptValue), 2e-2)
+        );
+      const matchesDerived = directMatch || sqrtMatch;
       addCheck(
         "final_answer_matches_derived_objective",
         "answer_derivation_sync",
         matchesDerived,
         "error",
         matchesDerived
-          ? `Final answer matches evaluating "${primaryObjective.rawExpr}" at ${primaryObjective.varName} = ${matchedCriticalPoint.toFixed(4)} (value ≈ ${derivedOptValue.toFixed(4)}).`
+          ? sqrtMatch && !directMatch
+            ? `Final answer matches √("${primaryObjective.rawExpr}") at ${primaryObjective.varName} = ${matchedCriticalPoint.toFixed(4)} (√${derivedOptValue.toFixed(4)} ≈ ${Math.sqrt(derivedOptValue).toFixed(4)}).`
+            : `Final answer matches evaluating "${primaryObjective.rawExpr}" at ${primaryObjective.varName} = ${matchedCriticalPoint.toFixed(4)} (value ≈ ${derivedOptValue.toFixed(4)}).`
           : `Final answer (${claimedFinalNumbers.join(", ")}) contradicts substituting ${primaryObjective.varName} = ${matchedCriticalPoint.toFixed(4)} into "${primaryObjective.rawExpr}" (gives ${derivedOptValue.toFixed(4)}).`
       );
     }
