@@ -498,3 +498,192 @@ test("9. Ellipse optimization in Cartesian x: accepts valid A(x) & A'(x), reject
   });
   assert.equal(badAreaReport.status, "failed_validation");
 });
+
+test("10. Optimization extremum proof audit: rejects bare keyword without derivative/sign proof, accepts genuine f'' or sign-change proof", async () => {
+  const { auditOptimizationExtremumProof } = await import(
+    "../src/lib/mathLessonReliability.ts"
+  );
+
+  const cylinderPrompt =
+    "Show that a closed right circular cylinder of given surface area 24pi has maximum volume when h = 2r.";
+
+  // Bare keyword "maximum" with NO second derivative or sign-change proof MUST fail
+  const bareKeyword = auditOptimizationExtremumProof({
+    problemText: cylinderPrompt,
+    stepMathLatex: ["V(r) = 12\\pi r - \\pi r^3", "V'(r) = 12\\pi - 3\\pi r^2 = 0 \\Rightarrow r = 2"],
+    stepNarrations: [
+      "Setting V'(r) = 0 gives r = 2, so the volume is maximum at r = 2.",
+    ],
+    finalAnswer: "Maximum volume is $16\\pi$ cubic units.",
+    examAnswer: "Maximum volume is $16\\pi$ cubic units.",
+  });
+  assert.equal(bareKeyword.applicable, true);
+  assert.equal(bareKeyword.passed, false);
+
+  // Genuine second-derivative test (V''(2) = -12pi < 0) with consistent conclusion MUST pass
+  const genuineProof = auditOptimizationExtremumProof({
+    problemText: cylinderPrompt,
+    stepMathLatex: [
+      "V(r) = 12\\pi r - \\pi r^3",
+      "V'(r) = 12\\pi - 3\\pi r^2 = 0 \\Rightarrow r = 2",
+      "\\frac{d^2 V}{dr^2} = -6\\pi r, \\quad \\frac{d^2 V}{dr^2}\\Big|_{r=2} = -12\\pi < 0",
+    ],
+    stepNarrations: [
+      "Since second derivative is negative (< 0) at r = 2, volume is maximum.",
+    ],
+    finalAnswer: "Maximum volume is $16\\pi$ cubic units.",
+    examAnswer: "Maximum volume is $16\\pi$ cubic units.",
+  });
+  assert.equal(genuineProof.applicable, true);
+  assert.equal(genuineProof.passed, true);
+
+  // Non-calculus LPP / 3D skew lines stay not applicable
+  const lppCheck = auditOptimizationExtremumProof({
+    problemText: "Maximize Z = 3x + 4y subject to x + y <= 4, x >= 0, y >= 0.",
+    stepMathLatex: ["Z(0, 4) = 16"],
+    stepNarrations: ["Evaluate corner points of the feasible region."],
+  });
+  assert.equal(lppCheck.applicable, false);
+  assert.equal(lppCheck.passed, true);
+});
+
+test("11. 3D & solid geometry diagram labels: generates meaningful geometry labels for skew lines and returns empty for non-geometry topics", async () => {
+  const { deriveGeometryDiagramLabels } = await import(
+    "../src/lib/mathLessonReliability.ts"
+  );
+
+  const skewLabels = deriveGeometryDiagramLabels(
+    "Find the shortest distance between the skew lines r = (i + 2j + k) + lambda(i - j + k) and r = (2i - j - k) + mu(2i + j + 2k)."
+  );
+  assert.ok(skewLabels.length >= 2);
+  assert.ok(skewLabels.some((l) => /skew line l1/i.test(l.name)));
+  assert.ok(skewLabels.some((l) => /skew line l2/i.test(l.name)));
+  assert.ok(skewLabels.some((l) => /shortest distance|perpendicular/i.test(l.name)));
+
+  // Never fabricate fake labels on non-geometric topics
+  const algebraLabels = deriveGeometryDiagramLabels(
+    "Evaluate the definite integral of x^2 from 0 to 3."
+  );
+  assert.equal(algebraLabels.length, 0);
+});
+
+test("12. Gemini 503 reliability: bounded exponential backoff for transient 503, separate 429/timeout handling, and AbortSignal cancellation", async () => {
+  const {
+    classifyGeminiTransportError,
+    executeWithTransient503Backoff,
+  } = await import("../src/lib/mathLessonReliability.ts");
+
+  assert.equal(classifyGeminiTransportError("503 Service Unavailable"), "transient_503");
+  assert.equal(classifyGeminiTransportError("429 RESOURCE_EXHAUSTED"), "rate_limit");
+  assert.equal(classifyGeminiTransportError("TIMEOUT:gemini-3.5-flash-lite took longer than 25s"), "timeout");
+
+  const delays = [];
+  const noopSleep = async (ms) => {
+    delays.push(ms);
+  };
+
+  // A. Recovers from 2 transient 503s with bounded exponential backoff (no duplicate success)
+  let callsA = 0;
+  const resA = await executeWithTransient503Backoff(
+    async () => {
+      callsA += 1;
+      if (callsA <= 2) throw new Error("503 high demand");
+      return "OK_LESSON";
+    },
+    {
+      maxRetries: 2,
+      baseDelayMs: 500,
+      maxDelayMs: 2000,
+      maxElapsedForRetryMs: 10_000,
+      sleep: noopSleep,
+      jitterFactor: () => 0,
+    }
+  );
+  assert.equal(resA.value, "OK_LESSON");
+  assert.equal(callsA, 3);
+  assert.deepEqual(delays, [500, 1000]);
+
+  // B. Persistent 503 still throws genuine failure (never converted to PASS)
+  let callsB = 0;
+  await assert.rejects(
+    () =>
+      executeWithTransient503Backoff(
+        async () => {
+          callsB += 1;
+          throw new Error("503 overloaded");
+        },
+        {
+          maxRetries: 2,
+          baseDelayMs: 200,
+          maxDelayMs: 1000,
+          maxElapsedForRetryMs: 10_000,
+          sleep: noopSleep,
+          jitterFactor: () => 0,
+        }
+      ),
+    /503 overloaded/
+  );
+  assert.equal(callsB, 3);
+
+  // C. 429 rate limit and TIMEOUT do NOT trigger 503 backoff retries
+  let calls429 = 0;
+  await assert.rejects(
+    () =>
+      executeWithTransient503Backoff(
+        async () => {
+          calls429 += 1;
+          throw new Error("429 quota exceeded");
+        },
+        {
+          maxRetries: 2,
+          baseDelayMs: 200,
+          maxDelayMs: 1000,
+          maxElapsedForRetryMs: 10_000,
+          sleep: noopSleep,
+        }
+      ),
+    /429 quota exceeded/
+  );
+  assert.equal(calls429, 1);
+
+  let callsTimeout = 0;
+  await assert.rejects(
+    () =>
+      executeWithTransient503Backoff(
+        async () => {
+          callsTimeout += 1;
+          throw new Error("TIMEOUT:model took longer than 25s");
+        },
+        {
+          maxRetries: 2,
+          baseDelayMs: 200,
+          maxDelayMs: 1000,
+          maxElapsedForRetryMs: 10_000,
+          sleep: noopSleep,
+        }
+      ),
+    /TIMEOUT:/
+  );
+  assert.equal(callsTimeout, 1);
+
+  // D. AbortSignal cancels backoff sleep immediately
+  const controller = new AbortController();
+  let callsAbort = 0;
+  const abortPromise = executeWithTransient503Backoff(
+    async () => {
+      callsAbort += 1;
+      setTimeout(() => controller.abort(), 20);
+      throw new Error("503 temporarily unavailable");
+    },
+    {
+      maxRetries: 2,
+      baseDelayMs: 5_000,
+      maxDelayMs: 5_000,
+      maxElapsedForRetryMs: 20_000,
+      signal: controller.signal,
+      jitterFactor: () => 0,
+    }
+  );
+  await assert.rejects(() => abortPromise, /ABORTED|cancel/i);
+  assert.equal(callsAbort, 1);
+});

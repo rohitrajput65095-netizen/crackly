@@ -10,6 +10,13 @@ import {
 } from "@/lib/graphEngine";
 import { validateInscribedTriangleRectangle } from "@/lib/geometryOptimizerGuard";
 import { validateMathSolution } from "@/lib/mathEval";
+import {
+  auditOptimizationExtremumProof,
+  classifyGeminiTransportError,
+  deriveGeometryDiagramLabels,
+  executeWithTransient503Backoff,
+  TRANSIENT_503_COOLDOWN_MS,
+} from "@/lib/mathLessonReliability";
 import { analyzeProblem, type ProblemGuardResult } from "@/lib/problemGuard";
 import {
   LessonPlanSchema,
@@ -425,23 +432,49 @@ async function generateJsonTextFast(params: {
     );
   };
 
-  try {
-    const response = await runCall(useThinkingConfig);
-    onFinishReason?.(response.candidates?.[0]?.finishReason);
-    return typeof response.text === "string" ? response.text : "";
-  } catch (err) {
-    const rawMsg = err instanceof Error ? err.message : String(err);
-    if (
-      useThinkingConfig &&
-      /thinking|budget|invalid_argument|400/i.test(rawMsg)
-    ) {
-      noThinkingModels.add(model);
-      const retry = await runCall(false);
-      onFinishReason?.(retry.candidates?.[0]?.finishReason);
-      return typeof retry.text === "string" ? retry.text : "";
+  const executeAttempt = async (): Promise<string> => {
+    try {
+      const response = await runCall(useThinkingConfig);
+      onFinishReason?.(response.candidates?.[0]?.finishReason);
+      return typeof response.text === "string" ? response.text : "";
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      if (
+        useThinkingConfig &&
+        /thinking|budget|invalid_argument|400/i.test(rawMsg)
+      ) {
+        noThinkingModels.add(model);
+        const retry = await runCall(false);
+        onFinishReason?.(retry.candidates?.[0]?.finishReason);
+        return typeof retry.text === "string" ? retry.text : "";
+      }
+      throw err;
     }
-    throw err;
-  }
+  };
+
+  const { value } = await executeWithTransient503Backoff(
+    () => executeAttempt(),
+    {
+      maxRetries: 2,
+      baseDelayMs: 600,
+      maxDelayMs: 1_800,
+      maxElapsedForRetryMs: Math.min(8_000, Math.floor(timeoutMs * 0.45)),
+      signal,
+      createAbortError: () =>
+        new GeminiServiceError(
+          "UPSTREAM_ERROR",
+          499,
+          "Request cancel kar di gayi."
+        ),
+      onRetry: ({ attempt, delayMs }) => {
+        console.warn(
+          `[gemini-503-backoff] ${label} transient 503 — retry #${attempt} after ${delayMs}ms`
+        );
+      },
+    }
+  );
+
+  return value;
 }
 
 function detectExplicitDiagramRequest(topic: string): boolean {
@@ -747,8 +780,8 @@ function buildLessonSystemInstruction(
         "- Set mode='problem', workedExample=null.",
         "- Copy exact question into 'problemStatement' (wrap math in $...$). Fill 'givenData' and a crisp 1-2 sentence 'conceptIntuition'.",
         "- Do NOT skip intermediate arithmetic, LCM, or fraction simplification inside 'mathLatex' before the final value.",
-        "- STEP-TO-STEP FORMULA CONTINUITY (MANDATORY): Every step MUST substitute the EXACT expression derived in the previous step. NEVER invent a new formula, alter a denominator, or contradict a previous step. Double-check the 2nd derivative sign: > 0 is ALWAYS a local MINIMUM (never maximum); < 0 is a local MAXIMUM.",
-        "- VISUALS: LPP -> visualSpec.type='linear_program' (never function_plot). Area between 2 curves -> function_plot with expression & secondExpression + shadeFrom/shadeTo + keyPoints. Trig pi-bounds -> xPiTicks=true. For bounded geometry/vector/3D/coordinate problems where no function_plot/linear_program fits, set needsDiagram=true with diagramLabels and structured caption.",
+        "- STEP-TO-STEP FORMULA CONTINUITY & EXTREMUM PROOF (MANDATORY): Every step MUST substitute the EXACT expression derived in the previous step. NEVER invent a new formula, alter a denominator, or contradict a previous step. For ANY bounded calculus optimization (max/min) problem, NEVER stop at f'(c) = 0: explicitly compute and evaluate the Second Derivative Test (e.g. \\frac{d^2 A}{dx^2} or f''(c), showing < 0 => local maximum or > 0 => local minimum) OR the First Derivative Sign-Change Test inside 'mathLatex' and 'explanation', and state the exact same verified maximum/minimum conclusion in 'finalAnswer', 'verificationNote', and 'examNotes.examAnswer'.",
+        "- VISUALS & DIAGRAM LABELS: LPP -> visualSpec.type='linear_program' (never function_plot). Area between 2 curves -> function_plot with expression & secondExpression + shadeFrom/shadeTo + keyPoints. Trig pi-bounds -> xPiTicks=true. For bounded geometry/vector/3D/coordinate problems where visualSpec is null (e.g. 3D skew lines shortest distance, cylinders, cones, spheres), set needsDiagram=true, provide a 2-4 word English diagramSearchQuery, populate 3-6 geometrically accurate 'diagramLabels' naming the actual objects in the problem (e.g. Skew Line L1, Skew Line L2, Common Perpendicular / Shortest Distance d), and align 'diagramFocus' with those labels.",
         "- STRICT SEPARATION: Keep 'explanation' to 1-2 short plain sentences (NEVER put \\\\begin{aligned} or multi-line derivations inside 'explanation'!). Put ALL vertical derivations ONLY in 'mathLatex' using \\\\begin{aligned}...\\\\end{aligned} (NO $ or $$).",
         "- Wrap inline math in $...$ in all other text fields. Fill concise 'whyThisStep', 'realLifeExample' (1-line tip), 'verificationNote', 2 'commonMistakes', and 1-2 MCQs in 'quickChecks'.",
         accuracyGuardrail,
@@ -2204,6 +2237,33 @@ function sanitizeLesson(
     rawNeedsDiagram &&
     !isAbstractTheoryTopic(req.topic, lesson.diagramTitle || lesson.title);
 
+  const baseDiagramLabels = (lesson.diagramLabels ?? [])
+    .map((l) => ({
+      name: cleanProseText(l.name),
+      role: cleanProseText(l.role),
+    }))
+    .filter((l) => l.name.length > 0);
+
+  const resolvedDiagramLabels = (() => {
+    if (!needsDiagram || baseDiagramLabels.length >= 2) {
+      return baseDiagramLabels;
+    }
+    const derived = deriveGeometryDiagramLabels(req.topic);
+    if (derived.length === 0) return baseDiagramLabels;
+    const merged = [...baseDiagramLabels];
+    const seen = new Set(merged.map((l) => l.name.toLowerCase()));
+    for (const item of derived) {
+      if (!seen.has(item.name.toLowerCase())) {
+        merged.push({
+          name: cleanProseText(item.name),
+          role: cleanProseText(item.role),
+        });
+        seen.add(item.name.toLowerCase());
+      }
+    }
+    return merged;
+  })();
+
   return {
     ...lesson,
     mode: resolvedMode,
@@ -2245,10 +2305,7 @@ function sanitizeLesson(
       repairLatexControlChars(lesson.title),
     diagramSearchQuery: cleanOptionalString(lesson.diagramSearchQuery),
     diagramPrompt: cleanOptionalString(lesson.diagramPrompt),
-    diagramLabels: (lesson.diagramLabels ?? []).map((l) => ({
-      name: cleanProseText(l.name),
-      role: cleanProseText(l.role),
-    })),
+    diagramLabels: resolvedDiagramLabels,
     diagramBlueprint: null,
     visualSpec: resolvedVisual,
     syllabusCheck: lesson.syllabusCheck
@@ -2498,10 +2555,29 @@ export async function generateLessonRoadmapWithGemini(
           repairLatexControlChars(rm.title),
         diagramSearchQuery: cleanOptionalString(rm.diagramSearchQuery),
         diagramPrompt: cleanOptionalString(rm.diagramPrompt),
-        diagramLabels: (rm.diagramLabels ?? []).map((l) => ({
-          name: cleanProseText(l.name),
-          role: cleanProseText(l.role),
-        })),
+        diagramLabels: (() => {
+          const base = (rm.diagramLabels ?? [])
+            .map((l) => ({
+              name: cleanProseText(l.name),
+              role: cleanProseText(l.role),
+            }))
+            .filter((l) => l.name.length > 0);
+          if (!needsDiagram || base.length >= 2) return base;
+          const derived = deriveGeometryDiagramLabels(req.topic);
+          if (derived.length === 0) return base;
+          const merged = [...base];
+          const seen = new Set(merged.map((l) => l.name.toLowerCase()));
+          for (const item of derived) {
+            if (!seen.has(item.name.toLowerCase())) {
+              merged.push({
+                name: cleanProseText(item.name),
+                role: cleanProseText(item.role),
+              });
+              seen.add(item.name.toLowerCase());
+            }
+          }
+          return merged;
+        })(),
         visualSpec: resolvedVisual,
         syllabusCheck: rm.syllabusCheck
           ? {
@@ -2899,7 +2975,7 @@ export async function generateLessonWrapupWithGemini(
     langRule,
     "Include 1-2 high-clarity conceptual MCQs in 'quickChecks' (test real understanding, not trivia), 3-5 crisp rows in 'recapRows' for a row-by-row summary table, 3-5 'keyTerms', complete 'examNotes', and 1 connected next NCERT topic in 'nextTopicSuggestion'.",
     isProblem
-      ? "PROBLEM MODE: Provide verified 'finalAnswer' (or null if unbounded/ill-posed) and 1-line 'verificationNote'. ALWAYS set workedExample=null — NEVER re-solve the same problem inside workedExample."
+      ? "PROBLEM MODE: Provide verified 'finalAnswer' (or null if unbounded/ill-posed) and 1-line 'verificationNote'. For bounded optimization problems, keep the exact same verified maximum/minimum conclusion and derivative/sign-test justification across 'finalAnswer', 'verificationNote', and 'examNotes.examAnswer'. ALWAYS set workedExample=null — NEVER re-solve the same problem inside workedExample."
       : "CONCEPT MODE: Set finalAnswer=null, verificationNote=null. Include workedExample ONLY if numerical/math concept fits cleanly; else null.",
     guardBlock,
     "Wrap EVERY math/chemical formula in $...$ and double-escape LaTeX backslashes in JSON.",
@@ -3398,9 +3474,35 @@ export async function generateLessonWithGemini(
         });
         report = mergeGeometryValidationReport(report, geoReport);
 
-        if (report.status === "failed_validation") {
+        const proofAudit = auditOptimizationExtremumProof({
+          problemText: req.topic,
+          stepMathLatex: initial.stepLatex,
+          stepNarrations: initial.stepNarrations,
+          finalAnswer: finalLesson.finalAnswer,
+          examAnswer: finalLesson.examNotes.examAnswer,
+        });
+        const needsProofRetry =
+          report.status !== "failed_validation" &&
+          proofAudit.applicable &&
+          !proofAudit.passed;
+
+        if (report.status === "failed_validation" || needsProofRetry) {
+          const retryReason =
+            report.status === "failed_validation"
+              ? report.summary
+              : (proofAudit.reason ?? "missing explicit max/min proof");
+          const retryFeedback =
+            report.status === "failed_validation"
+              ? buildCorrectionFeedback(report) +
+                (geoReport.correctionPrompt
+                  ? "\n\n" + geoReport.correctionPrompt
+                  : "")
+              : (proofAudit.correctionPrompt ?? "");
+
           console.warn(
-            `[teach-math-qa] ${model} failed: ${report.summary} — retrying once.`
+            `[teach-math-qa] ${model} ${
+              needsProofRetry ? "proof-check" : "failed"
+            }: ${retryReason} — retrying once.`
           );
           try {
             const retryStarted = Date.now();
@@ -3408,13 +3510,7 @@ export async function generateLessonWithGemini(
             const retryRaw = await generateJsonTextFast({
               ai,
               model,
-              contents:
-                promptText +
-                "\n\n" +
-                buildCorrectionFeedback(report) +
-                (geoReport.correctionPrompt
-                  ? "\n\n" + geoReport.correctionPrompt
-                  : ""),
+              contents: promptText + "\n\n" + retryFeedback,
               systemInstruction,
               temperature: 0.08,
               maxOutputTokens: pacing.maxOutputTokens,
@@ -3455,7 +3551,7 @@ export async function generateLessonWithGemini(
                     guard
                   );
                   const retriedPayload = collectFullPayload(retriedLesson);
-                  report = validateMathSolution({
+                  const retriedMathReport = validateMathSolution({
                     problemText: req.topic,
                     claimedFinalAnswer: retriedLesson.finalAnswer,
                     stepMathLatex: retriedPayload.stepLatex,
@@ -3463,14 +3559,25 @@ export async function generateLessonWithGemini(
                     stepNarrations: retriedPayload.stepNarrations,
                     retried: true,
                   });
-                  geoReport = validateInscribedTriangleRectangle({
+                  const retriedGeoReport = validateInscribedTriangleRectangle({
                     problemText: req.topic,
                     stepMathLatex: retriedPayload.stepLatex,
                     stepNarrations: retriedPayload.stepNarrations,
                     claimedFinalAnswer: retriedLesson.finalAnswer ?? null,
                   });
-                  report = mergeGeometryValidationReport(report, geoReport);
-                  finalLesson = retriedLesson;
+                  const mergedRetriedReport = mergeGeometryValidationReport(
+                    retriedMathReport,
+                    retriedGeoReport
+                  );
+
+                  // Never overwrite a mathematically valid lesson if a proof-retry failed math validation
+                  if (
+                    !needsProofRetry ||
+                    mergedRetriedReport.status !== "failed_validation"
+                  ) {
+                    report = mergedRetriedReport;
+                    finalLesson = retriedLesson;
+                  }
                 }
               }
             }
@@ -3533,22 +3640,26 @@ export async function generateLessonWithGemini(
           "GEMINI_API_KEY invalid ya unauthorized hai."
         );
       }
+      const errKind = classifyGeminiTransportError(rawMsg);
       if (
-        /503|unavailable|high demand|overloaded|429|quota|rate limit|resource_exhausted|TIMEOUT:/i.test(
-          rawMsg
-        )
+        errKind === "transient_503" ||
+        errKind === "rate_limit" ||
+        errKind === "timeout"
       ) {
-        markModelUnhealthy(model);
+        markModelUnhealthy(
+          model,
+          errKind === "transient_503"
+            ? TRANSIENT_503_COOLDOWN_MS
+            : DEFAULT_COOLDOWN_MS
+        );
         lastError = new GeminiServiceError(
-          /429|quota|rate limit/i.test(rawMsg)
-            ? "RATE_LIMITED"
-            : "UPSTREAM_ERROR",
-          /429|quota|rate limit/i.test(rawMsg) ? 429 : 503,
+          errKind === "rate_limit" ? "RATE_LIMITED" : "UPSTREAM_ERROR",
+          errKind === "rate_limit" ? 429 : 503,
           formatReadableError(rawMsg)
         );
         continue;
       }
-      if (/404|not found/i.test(rawMsg)) {
+      if (errKind === "not_found") {
         markModelUnhealthy(model, NOT_FOUND_COOLDOWN_MS);
       }
       lastError = new GeminiServiceError(
