@@ -23,8 +23,11 @@ import {
   XCircle,
   ZoomIn,
 } from "lucide-react";
-import { MathText } from "@/components/math/MathText";
-import { InteractiveLabStage } from "@/components/visuals/InteractiveLabStage";
+import { MathBlock, MathText } from "@/components/math/MathText";
+import {
+  canRenderInteractiveLab,
+  InteractiveLabStage,
+} from "@/components/visuals/InteractiveLabStage";
 import { cn } from "@/lib/utils";
 import type { LanguageMode } from "@/types/curriculum";
 import type {
@@ -95,7 +98,6 @@ function autoFormatMathText(raw: string): string {
 
       let out = seg;
 
-      // Common bare equations like "E = 1240/λ" or "E = hc/λ" or "λ = h/p"
       out = out.replace(
         /\b([EKVF])\s*=\s*(1240\s*\/\s*λ|hc\s*\/\s*λ|hν|h\s*\/\s*p|h\s*\/\s*mv)\b/g,
         (_m, lhs: string, rhs: string) => {
@@ -107,7 +109,6 @@ function autoFormatMathText(raw: string): string {
         }
       );
 
-      // Bare subscript tokens outside $...$
       out = out
         .replace(/\bK_\{?max\}?\b/g, "$K_{\\max}$")
         .replace(/\bV_\{?0\}?\b/g, "$V_0$")
@@ -125,17 +126,11 @@ function autoFormatMathText(raw: string): string {
     .join("");
 }
 
-function isSubstantiveFormula(inner: string): boolean {
-  const s = inner.trim();
-  if (s.length < 3) return false;
-  // Never highlight a single variable like E, h, c, q, m, or V_0 alone
-  if (/^[a-zA-Z](?:_\{?[a-zA-Z0-9]+\}?)?$/.test(s)) return false;
-  if (/^\\(?:lambda|nu|Phi|phi|theta|Delta)(?:_\{?[a-zA-Z0-9]+\}?)?$/.test(s)) {
-    return false;
-  }
-  return /[=<>≈∝+\-*/]|\\(?:frac|dfrac|sqrt|int|sum|lim|approx|propto|le|ge|neq|times|cdot)/.test(
-    s
-  );
+function stripStepPrefix(heading: string): string {
+  return heading
+    .trim()
+    .replace(/^(?:step\s*\d+\s*[:.\-–—]\s*|\d+\s*[.):\-–—]\s*)/i, "")
+    .trim();
 }
 
 export function getStepBeats(
@@ -314,63 +309,9 @@ export function LivePlanningCard({
   );
 }
 
-function HighlightedBeatText({
-  text,
-  highlightTerms,
-  isActiveBeat,
-}: {
-  text: string;
-  highlightTerms: string[];
-  isActiveBeat: boolean;
-}) {
+function CleanBeatText({ text }: { text: string }) {
   const formatted = useMemo(() => autoFormatMathText(text), [text]);
-
-  const cleanedTerms = useMemo(
-    () =>
-      highlightTerms
-        .map((t) => t.replace(/^\$+|\$+$/g, "").trim())
-        .filter((t) => t.length >= 3),
-    [highlightTerms]
-  );
-
-  if (!isActiveBeat) {
-    return <MathText text={formatted} />;
-  }
-
-  const parts = formatted.split(/(\$[^$\n]+\$)/g);
-  let highlightedOnce = false;
-
-  return (
-    <>
-      {parts.map((part, i) => {
-        if (!part) return null;
-        if (part.startsWith("$") && part.endsWith("$")) {
-          const inner = part.slice(1, -1).trim();
-          const substantive = isSubstantiveFormula(inner);
-
-          if (substantive) {
-            const matchesTerm =
-              cleanedTerms.length > 0 &&
-              cleanedTerms.some(
-                (term) =>
-                  inner.toLowerCase().includes(term.toLowerCase()) ||
-                  term.toLowerCase().includes(inner.toLowerCase())
-              );
-
-            if (matchesTerm || !highlightedOnce) {
-              highlightedOnce = true;
-              return (
-                <span key={i} className="crackly-formula-highlight mx-0.5">
-                  <MathText text={part} />
-                </span>
-              );
-            }
-          }
-        }
-        return <MathText key={i} text={part} />;
-      })}
-    </>
-  );
+  return <MathText text={formatted} />;
 }
 
 export function BeatStreamBoard({
@@ -469,7 +410,9 @@ export function BeatStreamBoard({
                 <p className="mt-1 text-sm font-semibold text-[#F4F4F0]">
                   <MathText
                     text={autoFormatMathText(
-                      loaded?.title || outline?.title || `Section ${idx + 1}`
+                      stripStepPrefix(
+                        loaded?.title || outline?.title || `Section ${idx + 1}`
+                      )
                     )}
                   />
                 </p>
@@ -496,7 +439,7 @@ export function BeatStreamBoard({
       plan.recapRows && plan.recapRows.length > 0
         ? plan.recapRows
         : plan.steps.map((s) => ({
-            concept: s.title,
+            concept: stripStepPrefix(s.title),
             keyPoint: s.takeaway || s.explanation,
             formulaOrExample: s.highlightFormula ?? null,
           }));
@@ -694,15 +637,18 @@ export function BeatStreamBoard({
   const visibleBeats = beats.slice(0, visibleCount);
   const isBreakdownOpen = Boolean(expandedBreakdowns[step.stepNumber]);
 
+  const hasLabSupport =
+    viewMode !== "focus" && canRenderInteractiveLab(plan, topicQuery);
+
   const showDiagramArea =
     viewMode !== "focus" &&
+    !hasLabSupport &&
     (plan.needsDiagram || Boolean(diagramUrl) || diagramLoading);
 
-  const hasLabSupport =
-    viewMode !== "focus" &&
-    /\b(sphere|charge|coulomb|photoelectric|photon|dual nature|de broglie|projectile|circuit|ohm|definite\s+integral|integral|integrate|area\s+under|kinetics|heart|circulation)\b|(?:\bellipse\b.*\b(?:rectangle|inscribed|area|max)\b|\b(?:rectangle|inscribed)\b.*\bellipse\b)/i.test(
-      `${plan.title} ${topicQuery} ${step.boardHeading}`
-    );
+  const cleanHeading =
+    stripStepPrefix(step.boardHeading || step.title) ||
+    step.boardHeading ||
+    step.title;
 
   return (
     <article className="crackly-dark-math mx-auto w-full max-w-3xl space-y-4">
@@ -751,9 +697,7 @@ export function BeatStreamBoard({
         </div>
 
         <h1 className="text-xl font-semibold tracking-tight text-[#F4F4F0] sm:text-2xl">
-          <MathText
-            text={autoFormatMathText(step.boardHeading || step.title)}
-          />
+          <MathText text={autoFormatMathText(cleanHeading)} />
         </h1>
       </header>
 
@@ -799,17 +743,17 @@ export function BeatStreamBoard({
           </div>
 
           {diagramLoading ? (
-            <div className="flex h-32 items-center justify-center gap-2 text-xs text-[#71717A]">
+            <div className="flex h-36 items-center justify-center gap-2 rounded-xl border border-white/[0.06] bg-white/[0.02] text-xs text-[#71717A]">
               <Loader2 className="h-3.5 w-3.5 animate-spin text-[#818CF8]" />
               <span>Sketching visual...</span>
             </div>
           ) : diagramUrl ? (
-            <div className="overflow-hidden rounded-xl bg-[#F8FAFC] p-2.5">
+            <div className="overflow-hidden rounded-xl border border-white/[0.08] bg-[#F8FAFC] p-3">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
                 src={diagramUrl}
                 alt={plan.diagramTitle || plan.title}
-                className="mx-auto max-h-52 w-full object-contain"
+                className="mx-auto max-h-64 w-full object-contain sm:max-h-72"
               />
             </div>
           ) : diagramError ? (
@@ -819,8 +763,8 @@ export function BeatStreamBoard({
       )}
 
       {/* Voice-Synced Line-by-Line Explanation (Borderless Matte Canvas) */}
-      <section className="space-y-2.5 pt-1">
-        <div className="space-y-2">
+      <section className="space-y-3 pt-1">
+        <div className="space-y-2.5">
           <AnimatePresence initial={false}>
             {visibleBeats.map((beat, bIdx) => {
               const isCurrent = bIdx === activeBeatIndex;
@@ -832,20 +776,16 @@ export function BeatStreamBoard({
                   transition={{ duration: 0.22 }}
                   onClick={() => onPlayBeat(activeStepIndex, bIdx)}
                   className={cn(
-                    "cursor-pointer text-[14.5px] leading-[1.65] transition-colors sm:text-[15px]",
+                    "cursor-pointer text-[14.5px] leading-[1.68] transition-colors sm:text-[15px]",
                     isCurrent
                       ? "text-[#F4F4F0]"
                       : "text-[#8A8A93] hover:text-[#D4D4D8]"
                   )}
                 >
-                  <HighlightedBeatText
-                    text={beat.text}
-                    highlightTerms={beat.highlightTerms}
-                    isActiveBeat={isCurrent}
-                  />
+                  <CleanBeatText text={beat.text} />
                   {beat.mathLatex && (
-                    <div className="crackly-math-block py-1.5">
-                      <MathText text={`$$${beat.mathLatex}$$`} />
+                    <div className="my-2.5 rounded-xl border border-white/[0.06] bg-white/[0.02] px-4 py-2">
+                      <MathBlock latex={beat.mathLatex} />
                     </div>
                   )}
                 </motion.div>
@@ -857,8 +797,8 @@ export function BeatStreamBoard({
         {/* Step Derivation Block (if not already rendered in a beat) */}
         {step.mathLatex &&
           !visibleBeats.some((b) => b.mathLatex === step.mathLatex) && (
-            <div className="crackly-math-block py-1.5">
-              <MathText text={`$$${step.mathLatex}$$`} />
+            <div className="my-2.5 rounded-xl border border-white/[0.06] bg-white/[0.02] px-4 py-2">
+              <MathBlock latex={step.mathLatex} />
             </div>
           )}
 

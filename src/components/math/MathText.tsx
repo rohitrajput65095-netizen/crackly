@@ -49,6 +49,9 @@ const BARE_LATEX_CMD_REGEX =
 const AUTO_INLINE_MATH_RE =
   /(\d+(?:\.\d+)?)\s*[x×]\s*10\^\{?([+-]?\d+)\}?|\b(s|sec|min|hr|m|cm|mm|km|mol|L|dm|kg|g)\^\{?([+-]?\d+)\}?|\b10\^([+-]?\d+)\b|([A-Za-z0-9]+(?:\^\\circ|\^\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}|_\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\})+)/g;
 
+const PROTECTED_ENV_REGEX =
+  /\\begin\{(?:cases|dcases|rcases|pmatrix|bmatrix|vmatrix|Bmatrix|Vmatrix|matrix|smallmatrix|array|tabular)\}/;
+
 function decodeUnicodeMap(run: string, table: Record<string, string>): string {
   return Array.from(run)
     .map((ch) => table[ch] ?? ch)
@@ -97,7 +100,8 @@ function convertUnicodeMathToLatex(input: string): string {
   // Inverse trig with Unicode ⁻¹ (e.g., tan⁻¹, sin⁻¹)
   s = s.replace(
     /\\?(sin|cos|tan|sec|csc|cosec|cot)⁻¹/gi,
-    (_m, fn: string) => `\\${fn.toLowerCase() === "cosec" ? "csc" : fn.toLowerCase()}^{-1}`
+    (_m, fn: string) =>
+      `\\${fn.toLowerCase() === "cosec" ? "csc" : fn.toLowerCase()}^{-1}`
   );
 
   // Remaining Unicode superscript & subscript runs (e.g., t², t⁴, x₀)
@@ -130,6 +134,45 @@ function convertUnicodeMathToLatex(input: string): string {
     .replace(/α/g, "\\alpha ")
     .replace(/β/g, "\\beta ")
     .replace(/Δ/g, "\\Delta ");
+}
+
+function stripAlignmentAmpersands(line: string): string {
+  return line
+    .replace(/\\&/g, "__CRACKLY_ESC_AMP__")
+    .replace(/&/g, " ")
+    .replace(/__CRACKLY_ESC_AMP__/g, "\\&")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+function normalizeDisplayMultilineLatex(cleaned: string): string {
+  if (!cleaned || PROTECTED_ENV_REGEX.test(cleaned)) return cleaned;
+
+  const envMatch =
+    /^\\begin\{(aligned|align\*?|gather\*?)\}([\s\S]*)\\end\{\1\}$/.exec(
+      cleaned
+    );
+
+  let rawLines: string[] | null = null;
+
+  if (envMatch) {
+    const inner = envMatch[2];
+    if (PROTECTED_ENV_REGEX.test(inner)) return cleaned;
+    rawLines = inner
+      .split(/\\\\(?:\[[^\]]*\])?|\r?\n+/)
+      .map((l) => stripAlignmentAmpersands(l))
+      .filter(Boolean);
+  } else if (!/\\begin\{/.test(cleaned) && (/\\\\/.test(cleaned) || /\r?\n/.test(cleaned))) {
+    rawLines = cleaned
+      .split(/\\\\(?:\[[^\]]*\])?|\r?\n+/)
+      .map((l) => stripAlignmentAmpersands(l))
+      .filter(Boolean);
+  }
+
+  if (!rawLines || rawLines.length <= 1) return cleaned;
+
+  const formattedRows = rawLines.map((line) => `\\displaystyle ${line}`);
+  return `\\begin{array}{l} ${formattedRows.join(" \\\\[0.55em] ")} \\end{array}`;
 }
 
 function normalizeLatexInput(rawLatex: string): string {
@@ -192,8 +235,11 @@ export function renderLatexToHtml(
   displayMode = false,
   preferDisplayStyle = false
 ): string {
-  const cleaned = normalizeLatexInput(rawLatex);
-  if (!cleaned) return "";
+  const baseCleaned = normalizeLatexInput(rawLatex);
+  if (!baseCleaned) return "";
+  const cleaned = displayMode
+    ? normalizeDisplayMultilineLatex(baseCleaned)
+    : baseCleaned;
   const expr =
     !displayMode &&
     preferDisplayStyle &&
@@ -264,10 +310,10 @@ export function MathBlock({
   return (
     <div
       className={cn(
-        "crackly-math-block w-full max-w-full overflow-x-auto overflow-y-hidden py-2.5 text-center",
+        "crackly-math-block w-full max-w-full overflow-x-auto overflow-y-hidden py-2 text-center",
         isWideSingleLine
           ? "text-[15.5px] sm:text-[17.5px]"
-          : "text-[17px] sm:text-[19.5px]",
+          : "text-[17px] sm:text-[19px]",
         className
       )}
     >
@@ -338,7 +384,7 @@ export function MathText({
       isDisplay ? (
         <span
           key={`math-${tokenIndex}`}
-          className="crackly-math-block my-3 block w-full max-w-full overflow-x-auto overflow-y-hidden py-2.5 text-center text-[17px] sm:text-[19.5px]"
+          className="crackly-math-block my-2.5 block w-full max-w-full overflow-x-auto overflow-y-hidden py-2 text-center text-[17px] sm:text-[19px]"
         >
           <span
             className="inline-block min-w-fit px-2 text-left"

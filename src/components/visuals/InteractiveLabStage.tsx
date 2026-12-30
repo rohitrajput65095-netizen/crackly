@@ -27,6 +27,7 @@ type LabKind =
   | "circuit"
   | "calculus"
   | "ellipse_opt"
+  | "parabola_rect"
   | "kinetics"
   | "circulation"
   | "none";
@@ -50,6 +51,19 @@ function getSafeClassLevel(plan: LessonPlan): number {
     return clamp(Math.round(raw), 1, 12);
   }
   return 11;
+}
+
+function parseParabolaParams(text: string): { a: number; b: number } {
+  const m =
+    /y\s*=\s*(\d+(?:\.\d+)?)\s*[-−]\s*(\d+(?:\.\d+)?)?\s*x(?:\^\{?2\}?|²)/i.exec(
+      text
+    );
+  const a = m ? Math.max(1, Number(m[1])) : 12;
+  const b = m && m[2] ? Math.max(0.1, Number(m[2])) : 1;
+  return {
+    a: Number.isFinite(a) ? a : 12,
+    b: Number.isFinite(b) ? b : 1,
+  };
 }
 
 function detectLabKind(
@@ -101,7 +115,7 @@ function detectLabKind(
     return "none";
   }
 
-  // 4. Math labs strictly gated through Phase 2C visualGate allowlist
+  // 4. Math labs strictly gated through Phase 2C visualGate allowlist + parabola rectangle interactive lab
   if (
     validateRequestedVisual(
       guard.problemSpec,
@@ -110,6 +124,10 @@ function detectLabKind(
     ).allowed
   ) {
     return "ellipse_opt";
+  }
+
+  if (/\bparabola\b/.test(topicText) && /\brectangle\b/.test(topicText)) {
+    return "parabola_rect";
   }
 
   if (
@@ -148,7 +166,6 @@ function detectLabKind(
       return "projectile";
     }
 
-    // Avoid false-positive match on "counter-current", "ocean current", or "ac generator"
     const hasNonElectricCurrent =
       /\b(counter[\s-]?current|ocean\s+current|convection\s+current|water\s+current|air\s+current|ac\s+generator|dc\s+motor)\b/.test(
         topicText
@@ -189,6 +206,17 @@ function detectLabKind(
   return "none";
 }
 
+export function canRenderInteractiveLab(
+  plan: LessonPlan,
+  topicQuery: string,
+  verificationStatus?: VerificationStatus,
+  visualGate?: VisualGate | null
+): boolean {
+  return (
+    detectLabKind(plan, topicQuery, verificationStatus, visualGate) !== "none"
+  );
+}
+
 interface ParsedSeed {
   pctA: number;
   pctB: number;
@@ -219,7 +247,6 @@ function extractSeedFromQuestion(
     let phiEv = 2.0;
     let pickedNm: number | null = null;
 
-    // 1. Parse work function in eV
     const wfMatch =
       /(?:work\s*function|phi_?0|φ_?0|Φ_?0)[^0-9]{0,24}(\d+(?:\.\d+)?)\s*eV/i.exec(
         fullText
@@ -232,7 +259,6 @@ function extractSeedFromQuestion(
       }
     }
 
-    // 2. Parse wavelengths in nm (switch to second wavelength when step discusses it or threshold/no-emission)
     const headingNmMatch = /\b(\d+(?:\.\d+)?)\s*nm\b/i.exec(stepHeading);
     const allNmMatches = Array.from(
       fullText.matchAll(/\b(\d+(?:\.\d+)?)\s*nm\b/gi)
@@ -254,7 +280,6 @@ function extractSeedFromQuestion(
     }
 
     if (pickedNm && pickedNm > 0) {
-      // nu = c / lambda = (3e8 / (nm * 1e-9)) / 1e14 = 3000 / nm
       freq14 = clamp(3000 / pickedNm, FREQ_MIN, FREQ_MAX);
       synced = true;
     } else {
@@ -372,6 +397,17 @@ function extractSeedFromQuestion(
   if (labKind === "ellipse_opt") {
     return {
       pctA: toPct(45, 5, 85),
+      pctB: 50,
+      synced: true,
+    };
+  }
+
+  if (labKind === "parabola_rect") {
+    const { a, b } = parseParabolaParams(fullText);
+    const xMax = Math.sqrt(a / b);
+    const xOpt = Math.sqrt(a / (3 * b));
+    return {
+      pctA: toPct(xOpt, 0.08 * xMax, 0.95 * xMax),
       pctB: 50,
       synced: true,
     };
@@ -743,7 +779,6 @@ export function InteractiveLabStage({
               viewBox="0 0 640 176"
               className="mx-auto h-auto max-h-[168px] w-full select-none"
             >
-              {/* Axes */}
               <line
                 x1="90"
                 y1="138"
@@ -779,7 +814,6 @@ export function InteractiveLabStage({
                 V₀ (V)
               </text>
 
-              {/* Dashed negative work-function intercept */}
               <line
                 x1="90"
                 y1={Math.min(168, mapY(-phiEv))}
@@ -790,7 +824,6 @@ export function InteractiveLabStage({
                 strokeWidth="1.1"
               />
 
-              {/* Emission slope */}
               <line
                 x1={xStart}
                 y1="138"
@@ -800,7 +833,6 @@ export function InteractiveLabStage({
                 strokeWidth="2"
               />
 
-              {/* Threshold marker */}
               <circle cx={xStart} cy="138" r="3.5" fill="#6EE7B7" />
               <text
                 x={xStart}
@@ -812,7 +844,6 @@ export function InteractiveLabStage({
                 ν₀ = {nu0.toFixed(1)}
               </text>
 
-              {/* Current state point */}
               <line
                 x1={curX}
                 y1="138"
@@ -1320,11 +1351,153 @@ export function InteractiveLabStage({
         };
       }
 
+      case "parabola_rect": {
+        const givenText = (plan.givenData ?? [])
+          .map((g) => `${g.symbol} = ${g.value}`)
+          .join(" ");
+        const { a, b } = parseParabolaParams(`${topicQuery} ${givenText}`);
+        const xMax = Math.sqrt(a / b);
+        const xOpt = Math.sqrt(a / (3 * b));
+        const x = fromPct(paramA, 0.08 * xMax, 0.95 * xMax);
+        const y = Math.max(0, a - b * x * x);
+        const area = 2 * x * y;
+        const maxArea = 2 * xOpt * (a - b * xOpt * xOpt);
+
+        const cx = 320;
+        const axisY = 152;
+        const topY = 22;
+        const heightPx = axisY - topY;
+        const halfSpanPx = 190;
+
+        const pts: string[] = [];
+        for (let i = -28; i <= 28; i++) {
+          const t = i / 28;
+          const px = cx + t * halfSpanPx;
+          const py = axisY - (1 - t * t) * heightPx;
+          pts.push(`${px.toFixed(1)},${py.toFixed(1)}`);
+        }
+
+        const tCur = clamp(x / xMax, 0.05, 0.96);
+        const halfW = tCur * halfSpanPx;
+        const rectH = clamp((y / a) * heightPx, 6, heightPx);
+
+        const aStr = Number.isInteger(a) ? String(a) : a.toFixed(1);
+        const bPrefix =
+          b === 1 ? "" : Number.isInteger(b) ? String(b) : b.toFixed(1);
+        const eqLabel = `y = ${aStr} - ${bPrefix}x²`;
+        const rootLabel = Number.isInteger(xMax)
+          ? String(xMax)
+          : `√${Number.isInteger(a / b) ? a / b : (a / b).toFixed(1)}`;
+
+        return {
+          title: `Inscribed Rectangle under Parabola (${eqLabel})`,
+          labelA: "Half-width $x$",
+          displayA: `${x.toFixed(2)} (w=${(2 * x).toFixed(1)})`,
+          labelB: "",
+          displayB: "",
+          readout: `$A = ${area.toFixed(2)}$ (max $${maxArea.toFixed(2)}$)`,
+          svg: (
+            <svg
+              viewBox="0 0 640 182"
+              className="mx-auto h-auto max-h-[176px] w-full select-none"
+            >
+              <line
+                x1="96"
+                y1={axisY}
+                x2="544"
+                y2={axisY}
+                stroke="rgba(255,255,255,0.22)"
+                strokeWidth="1.2"
+              />
+              <line
+                x1={cx}
+                y1="12"
+                x2={cx}
+                y2={axisY + 14}
+                stroke="rgba(255,255,255,0.18)"
+                strokeDasharray="4 4"
+                strokeWidth="1.1"
+              />
+
+              <polygon
+                points={`${cx - halfSpanPx},${axisY} ${pts.join(" ")} ${cx + halfSpanPx},${axisY}`}
+                fill="rgba(129, 140, 248, 0.08)"
+              />
+
+              <rect
+                x={cx - halfW}
+                y={axisY - rectH}
+                width={halfW * 2}
+                height={rectH}
+                fill="rgba(110, 231, 183, 0.16)"
+                stroke="#6EE7B7"
+                strokeWidth="2"
+              />
+
+              <polyline
+                points={pts.join(" ")}
+                fill="none"
+                stroke="#818CF8"
+                strokeWidth="2.2"
+              />
+
+              <circle cx={cx} cy={topY} r="3.5" fill="#818CF8" />
+              <circle cx={cx + halfW} cy={axisY - rectH} r="4.5" fill="#6EE7B7" />
+              <circle cx={cx - halfW} cy={axisY - rectH} r="3.5" fill="#6EE7B7" />
+
+              <text
+                x={cx + 8}
+                y={topY + 4}
+                fill="#C7D2FE"
+                fontSize="10.5"
+              >
+                (0, {aStr})
+              </text>
+              <text
+                x={Math.min(520, cx + halfW + 9)}
+                y={Math.max(26, axisY - rectH - 5)}
+                fill="#6EE7B7"
+                fontSize="11"
+              >
+                P({x.toFixed(1)}, {y.toFixed(1)})
+              </text>
+              <text
+                x={cx}
+                y={Math.min(axisY - 8, axisY - rectH + 16)}
+                textAnchor="middle"
+                fill="#F4F4F0"
+                fontSize="10.5"
+              >
+                Width = 2x = {(2 * x).toFixed(1)}
+              </text>
+              <text
+                x={cx - halfSpanPx}
+                y={axisY + 15}
+                textAnchor="middle"
+                fill="#71717A"
+                fontSize="10"
+              >
+                (-{rootLabel}, 0)
+              </text>
+              <text
+                x={cx + halfSpanPx}
+                y={axisY + 15}
+                textAnchor="middle"
+                fill="#71717A"
+                fontSize="10"
+              >
+                ({rootLabel}, 0)
+              </text>
+            </svg>
+          ),
+        };
+      }
+
       case "none":
       default:
         return null;
     }
-  }, [labKind, paramA, paramB, topicQuery]);
+  }, [labKind, paramA, paramB, topicQuery, plan.givenData]);
 
   if (labKind === "none" || !config) return null;
 
@@ -1360,7 +1533,7 @@ export function InteractiveLabStage({
 
       <div className="mx-auto mt-2 grid max-w-xl grid-cols-1 items-center gap-4 sm:grid-cols-[1fr_auto]">
         <div className="space-y-1.5">
-          <label className="grid grid-cols-[88px_1fr_84px] items-center gap-3 text-xs">
+          <label className="grid grid-cols-[88px_1fr_92px] items-center gap-3 text-xs">
             <span className="text-[#8A8A93]">
               <MathText text={config.labelA} />
             </span>
@@ -1378,7 +1551,7 @@ export function InteractiveLabStage({
           </label>
 
           {config.labelB && (
-            <label className="grid grid-cols-[88px_1fr_84px] items-center gap-3 text-xs">
+            <label className="grid grid-cols-[88px_1fr_92px] items-center gap-3 text-xs">
               <span className="text-[#8A8A93]">
                 <MathText text={config.labelB} />
               </span>

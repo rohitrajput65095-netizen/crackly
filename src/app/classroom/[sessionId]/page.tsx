@@ -442,6 +442,100 @@ function shouldUseValidatedFullMathSolve(
   );
 }
 
+function needsAutoVisualDiagram(
+  topic: string,
+  title?: string | null
+): boolean {
+  const combined = `${topic} ${title ?? ""}`;
+  return /\b(ray\s+diagram|convex\s+lens|concave\s+lens|capacitor|resistor|circuit|projectile|draw\s+a|labelled\s+diagram|parabola|semicircle|inscribed\s+rectangle|inscribed\s+triangle|right\s+circular\s+cylinder|cylinder|cone|ellipse|skew\s+lines|shortest\s+distance)\b/i.test(
+    combined
+  );
+}
+
+function sanitizeCaptionText(raw: string, lang: LanguageMode): string {
+  if (!raw || !raw.trim()) return "";
+  const trimmed = raw.trim();
+
+  const hasBlockMath =
+    /\$\$|\\\[|\\begin\{(?:vmatrix|bmatrix|pmatrix|matrix|Bmatrix|Vmatrix|cases|aligned|align\*?|array)\}|\\\\/.test(
+      trimmed
+    );
+
+  if (!hasBlockMath) return trimmed;
+
+  const cleaned = trimmed
+    .replace(
+      /\$\$[\s\S]*?\\begin\{(?:vmatrix|bmatrix|pmatrix|matrix|Bmatrix|Vmatrix)\}[\s\S]*?\$\$/gi,
+      " determinant "
+    )
+    .replace(
+      /\\begin\{(?:vmatrix|bmatrix|pmatrix|matrix|Bmatrix|Vmatrix)\}[\s\S]*?\\end\{(?:vmatrix|bmatrix|pmatrix|matrix|Bmatrix|Vmatrix)\}/gi,
+      " determinant "
+    )
+    .replace(/\$\$[\s\S]*?\$\$/g, (block) => {
+      const spoken = verbalizeMathForTts(block, lang);
+      return spoken ? ` ${spoken} ` : " ";
+    })
+    .replace(/\\\[[\s\S]*?\\\]/g, (block) => {
+      const spoken = verbalizeMathForTts(block, lang);
+      return spoken ? ` ${spoken} ` : " ";
+    })
+    .replace(/\\begin\{[a-z*]+\}|\\end\{[a-z*]+\}/gi, " ")
+    .replace(/\\\\/g, ", ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  return cleaned || verbalizeMathForTts(trimmed, lang);
+}
+
+function formatSidebarSubtopicLabel(
+  label: string | null | undefined,
+  fallbackText: string
+): string {
+  const source = (label?.trim() || fallbackText.trim() || "").replace(
+    /\s+/g,
+    " "
+  );
+  if (!source) return "Step point";
+
+  const hasMatrixOrBlock =
+    /\$\$|\\\[|\\begin\{(?:vmatrix|bmatrix|pmatrix|matrix|Bmatrix|Vmatrix|cases|aligned|align\*?|array)\}|\\\\/.test(
+      source
+    );
+
+  if (!hasMatrixOrBlock && source.length <= 46) {
+    const dollarCount = (source.replace(/\\\$/g, "").match(/\$/g) ?? []).length;
+    if (dollarCount % 2 === 0) return source;
+  }
+
+  const plain = source
+    .replace(
+      /\$\$[\s\S]*?\\begin\{(?:vmatrix|bmatrix|pmatrix|matrix|Bmatrix|Vmatrix)\}[\s\S]*?\$\$/gi,
+      "Determinant"
+    )
+    .replace(
+      /\\begin\{(?:vmatrix|bmatrix|pmatrix|matrix|Bmatrix|Vmatrix)\}[\s\S]*?\\end\{(?:vmatrix|bmatrix|pmatrix|matrix|Bmatrix|Vmatrix)\}/gi,
+      "Determinant"
+    )
+    .replace(/\$\$?/g, "")
+    .replace(/\\\[|\\\]/g, "")
+    .replace(/\\begin\{[a-z*]+\}|\\end\{[a-z*]+\}/gi, "")
+    .replace(/\\\\/g, " ")
+    .replace(/\\vec\{([^{}]+)\}/g, "$1")
+    .replace(/\\hat\{([^{}]+)\}/g, "$1")
+    .replace(/\\(?:text|mathrm|mathbf)\{([^{}]+)\}/g, "$1")
+    .replace(/\\times\b/g, "×")
+    .replace(/\\cdot\b/g, "·")
+    .replace(/\\(?:frac|dfrac|tfrac)\{([^{}]+)\}\{([^{}]+)\}/g, "($1)/($2)")
+    .replace(/\\[a-zA-Z]+/g, " ")
+    .replace(/[{}]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (!plain) return "Step point";
+  return plain.length > 44 ? `${plain.slice(0, 43).trimEnd()}…` : plain;
+}
+
 function resolveLessonContractMeta(
   topicQuery: string,
   classLevel: number,
@@ -1042,6 +1136,68 @@ export default function ClassroomPage() {
     setIsPaused(pausedAny);
   }, [clearAutoAdvance]);
 
+  const fetchDiagramForRecord = useCallback(
+    async (recordId: string, plan: LessonPlan, topicQuery: string) => {
+      setHistory((prev) =>
+        prev.map((r) =>
+          r.id === recordId
+            ? { ...r, diagramLoading: true, diagramError: null }
+            : r
+        )
+      );
+      try {
+        const res = await fetch("/api/diagram", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            topic: topicQuery,
+            subject: plan.subject,
+            classLevel: plan.classLevel,
+            diagramTitle: plan.diagramTitle,
+            diagramSearchQuery: plan.diagramSearchQuery,
+            diagramPrompt: plan.diagramPrompt,
+            labels: plan.diagramLabels.map((l) => l.name),
+          }),
+        });
+        const data = (await res.json()) as DiagramApiResponse;
+        setHistory((prev) =>
+          prev.map((r) => {
+            if (r.id !== recordId) return r;
+            const nextRec: SavedLessonRecord =
+              !res.ok || !data.ok
+                ? {
+                    ...r,
+                    diagramLoading: false,
+                    diagramError: !data.ok ? data.message : ui.diagramFail,
+                  }
+                : {
+                    ...r,
+                    plan: {
+                      ...r.plan,
+                      needsDiagram: true,
+                    },
+                    diagramLoading: false,
+                    diagramUrl: data.imageDataUrl,
+                    diagramError: null,
+                    updatedAt: Date.now(),
+                  };
+            void saveLessonRecord(nextRec);
+            return nextRec;
+          })
+        );
+      } catch {
+        setHistory((prev) =>
+          prev.map((r) =>
+            r.id === recordId
+              ? { ...r, diagramLoading: false, diagramError: ui.diagramFail }
+              : r
+          )
+        );
+      }
+    },
+    [ui.diagramFail]
+  );
+
   useEffect(() => {
     if (!historyReady || !mounted) return;
     if (restoredForScopeRef.current === activeScopeKey) return;
@@ -1076,6 +1232,19 @@ export default function ClassroomPage() {
         ? getStepBeats(stepObj, target.language).length
         : 1;
 
+      const meta = resolveLessonContractMeta(
+        target.topicQuery,
+        target.plan.classLevel,
+        target.plan.subject,
+        target.language,
+        contractMetaRef.current[target.id]
+      );
+      contractMetaRef.current = {
+        ...contractMetaRef.current,
+        [target.id]: meta,
+      };
+      setContractMetaById((prev) => ({ ...prev, [target.id]: meta }));
+
       setActiveRecordId(target.id);
       setActiveStepIndex(clampedStep);
       setUnlockedStepCount(Math.max(1, target.plan.steps.length));
@@ -1085,6 +1254,16 @@ export default function ClassroomPage() {
       setLessonFinished(false);
       setQuizAnswers(target.quizAnswers ?? {});
       setLanguage(target.language);
+
+      const wantsDiagram =
+        meta.verificationStatus !== "unbounded_or_ill_posed" &&
+        !target.plan.visualSpec &&
+        (target.plan.needsDiagram ||
+          needsAutoVisualDiagram(target.topicQuery, target.plan.title));
+
+      if (wantsDiagram && !target.diagramUrl && !target.diagramLoading) {
+        void fetchDiagramForRecord(target.id, target.plan, target.topicQuery);
+      }
     } else {
       lastSpokenKeyRef.current = null;
       setActiveRecordId(null);
@@ -1103,6 +1282,7 @@ export default function ClassroomPage() {
     displaySubject,
     activeScopeKey,
     setLanguage,
+    fetchDiagramForRecord,
   ]);
 
   useEffect(() => {
@@ -1943,64 +2123,6 @@ export default function ClassroomPage() {
     stopAudio,
   ]);
 
-  const fetchDiagramForRecord = useCallback(
-    async (recordId: string, plan: LessonPlan, topicQuery: string) => {
-      setHistory((prev) =>
-        prev.map((r) =>
-          r.id === recordId
-            ? { ...r, diagramLoading: true, diagramError: null }
-            : r
-        )
-      );
-      try {
-        const res = await fetch("/api/diagram", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            topic: topicQuery,
-            subject: plan.subject,
-            classLevel: plan.classLevel,
-            diagramTitle: plan.diagramTitle,
-            diagramSearchQuery: plan.diagramSearchQuery,
-            diagramPrompt: plan.diagramPrompt,
-            labels: plan.diagramLabels.map((l) => l.name),
-          }),
-        });
-        const data = (await res.json()) as DiagramApiResponse;
-        setHistory((prev) =>
-          prev.map((r) => {
-            if (r.id !== recordId) return r;
-            const nextRec: SavedLessonRecord =
-              !res.ok || !data.ok
-                ? {
-                    ...r,
-                    diagramLoading: false,
-                    diagramError: !data.ok ? data.message : ui.diagramFail,
-                  }
-                : {
-                    ...r,
-                    diagramLoading: false,
-                    diagramUrl: data.imageDataUrl,
-                    diagramError: null,
-                    updatedAt: Date.now(),
-                  };
-            void saveLessonRecord(nextRec);
-            return nextRec;
-          })
-        );
-      } catch {
-        setHistory((prev) =>
-          prev.map((r) =>
-            r.id === recordId
-              ? { ...r, diagramLoading: false, diagramError: ui.diagramFail }
-              : r
-          )
-        );
-      }
-    },
-    [ui.diagramFail]
-  );
-
   const openSavedRecord = useCallback(
     (rec: SavedLessonRecord, silentVoice = true) => {
       stopAudio();
@@ -2050,13 +2172,13 @@ export default function ClassroomPage() {
       setQuizAnswers(rec.quizAnswers ?? {});
       setExpandedBreakdowns({});
 
-      if (
+      const wantsDiagram =
         meta.verificationStatus !== "unbounded_or_ill_posed" &&
-        rec.plan.needsDiagram &&
         !rec.plan.visualSpec &&
-        !rec.diagramUrl &&
-        !rec.diagramLoading
-      ) {
+        (rec.plan.needsDiagram ||
+          needsAutoVisualDiagram(rec.topicQuery, rec.plan.title));
+
+      if (wantsDiagram && !rec.diagramUrl && !rec.diagramLoading) {
         void fetchDiagramForRecord(rec.id, rec.plan, rec.topicQuery);
       }
     },
@@ -2177,9 +2299,7 @@ export default function ClassroomPage() {
         !isUnbounded &&
         !fullData.lesson.visualSpec &&
         (fullData.lesson.needsDiagram ||
-          /\b(ray\s+diagram|convex\s+lens|concave\s+lens|capacitor|resistor|circuit|projectile|draw\s+a|labelled\s+diagram)\b/i.test(
-            clean
-          ));
+          needsAutoVisualDiagram(clean, fullData.lesson.title));
 
       const lockedPlan = applyContractLockToPlan(
         {
@@ -2323,10 +2443,7 @@ export default function ClassroomPage() {
       const wantsVisualDiagram =
         !isUnbounded &&
         !roadmap.visualSpec &&
-        (roadmap.needsDiagram ||
-          /\b(ray\s+diagram|convex\s+lens|concave\s+lens|capacitor|resistor|circuit|projectile|draw\s+a|labelled\s+diagram)\b/i.test(
-            clean
-          ));
+        (roadmap.needsDiagram || needsAutoVisualDiagram(clean, roadmap.title));
 
       const rawInitialPlan: LessonPlan = {
         mode: roadmap.mode,
@@ -3176,7 +3293,7 @@ export default function ClassroomPage() {
       const beats = loaded ? getStepBeats(loaded, activeRecordLang) : [];
       const subtopics = beats.map((b, bIdx) => ({
         id: b.beatId,
-        label: b.label || b.text.slice(0, 46),
+        label: formatSidebarSubtopicLabel(b.label, b.text),
         beatIdx: bIdx,
       }));
       return {
@@ -3217,9 +3334,14 @@ export default function ClassroomPage() {
     activeStepBeats.length,
   ]);
 
-  const liveCaptionText = activeBeat
+  const rawCaptionText = activeBeat
     ? activeBeat.speech
     : activeSpokenStep?.speech ?? "";
+
+  const liveCaptionText = useMemo(
+    () => sanitizeCaptionText(rawCaptionText, activeRecordLang),
+    [rawCaptionText, activeRecordLang]
+  );
 
   const isBoardWorkspace = Boolean(
     activePlan && activeRecord && !loading && viewMode === "board"
@@ -3261,7 +3383,7 @@ export default function ClassroomPage() {
         {!wrapupUnlocked && captionExpanded && liveCaptionText && (
           <div
             className={cn(
-              "flex max-w-xl items-start justify-center gap-2 text-center text-[12.5px] leading-snug text-[#D4D4D8]",
+              "flex max-h-14 max-w-xl items-start justify-center gap-2 overflow-hidden text-center text-[12.5px] leading-snug text-[#D4D4D8]",
               MATTE_MATH_SURFACE
             )}
           >
@@ -3554,7 +3676,7 @@ export default function ClassroomPage() {
       {/* =====================================================================
           WHISPER-QUIET LOCKED TOP BAR
       ===================================================================== */}
-      <header className="z-30 grid h-14 w-full shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-2 border-b border-white/[0.06] bg-[#111113]/95 px-3 backdrop-blur-md sm:px-5">
+      <header className="z-30 grid h-14 w-full shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 border-b border-white/[0.06] bg-[#111113]/95 px-3 backdrop-blur-md sm:px-5">
         <div className="flex min-w-0 items-center gap-2">
           <button
             type="button"
@@ -3586,7 +3708,7 @@ export default function ClassroomPage() {
           </div>
         </div>
 
-        <div className="min-w-0 text-center">
+        <div className="min-w-0 px-2 text-center">
           {activePlan && !loading && (
             <div
               className={cn(
@@ -3594,7 +3716,10 @@ export default function ClassroomPage() {
                 MATTE_MATH_SURFACE
               )}
             >
-              <p className="max-w-[260px] truncate text-[13px] font-medium text-[#F4F4F0] md:max-w-[380px]">
+              <p
+                title={activePlan.title}
+                className="w-full max-w-[320px] truncate text-[13px] font-medium text-[#F4F4F0] md:max-w-[540px] lg:max-w-[680px] xl:max-w-[820px]"
+              >
                 <MathText text={activePlan.title} />
               </p>
               <p className="text-[11px] text-[#71717A]">
@@ -3751,7 +3876,7 @@ export default function ClassroomPage() {
           <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden">
             <main
               ref={stageScrollRef}
-              className="no-scrollbar min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-4 sm:px-8 xl:pr-20"
+              className="no-scrollbar min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-4 sm:px-8 xl:px-10"
             >
               {showSyllabusBanner && activePlan.syllabusCheck && (
                 <div className="relative mx-auto mb-4 w-full max-w-3xl text-slate-900">

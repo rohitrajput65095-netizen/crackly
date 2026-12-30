@@ -361,9 +361,6 @@ function buildSkewLinesSvg(title: string): string {
     <marker id="arrGreenSkew" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
       <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/>
     </marker>
-    <marker id="arrRedSkew" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
-      <path d="M 0 1 L 10 5 L 0 9 z" fill="#DC2626"/>
-    </marker>
     <marker id="arrPurpleSkew" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
       <path d="M 0 1 L 10 5 L 0 9 z" fill="#7C3AED"/>
     </marker>
@@ -376,11 +373,9 @@ function buildSkewLinesSvg(title: string): string {
     ${escXml(title.slice(0, 56).toUpperCase())}
   </text>
 
-  <!-- Subtle upper and lower parallel planes containing L1 and L2 -->
   <polygon points="88,148 470,74 568,128 186,202" fill="#EFF6FF" fill-opacity="0.7" stroke="#93C5FD" stroke-width="1.3" stroke-dasharray="5 4"/>
   <polygon points="74,262 456,188 554,242 172,316" fill="#ECFDF5" fill-opacity="0.75" stroke="#6EE7B7" stroke-width="1.3" stroke-dasharray="5 4"/>
 
-  <!-- Mini 3D reference axes (top-left) -->
   <line x1="56" y1="112" x2="56" y2="68" stroke="#64748B" stroke-width="1.6"/>
   <line x1="56" y1="112" x2="96" y2="112" stroke="#64748B" stroke-width="1.6"/>
   <line x1="56" y1="112" x2="36" y2="132" stroke="#64748B" stroke-width="1.6"/>
@@ -388,35 +383,30 @@ function buildSkewLinesSvg(title: string): string {
   <text x="100" y="116" font-family="system-ui, sans-serif" font-size="11" font-weight="800" fill="#475569">Y</text>
   <text x="24" y="140" font-family="system-ui, sans-serif" font-size="11" font-weight="800" fill="#475569">X</text>
 
-  <!-- Skew Line L1 in upper plane -->
   <line x1="128" y1="158" x2="520" y2="108" stroke="#2563EB" stroke-width="3.6" marker-end="url(#arrBlueSkew)"/>
   <circle cx="195" cy="149" r="5" fill="#1D4ED8"/>
-  <text x="166" y="138" font-family="system-ui, sans-serif" font-size="12.5" font-weight="800" fill="#1E3A8A">A₁ (a₁)</text>
-  <text x="415" y="102" font-family="system-ui, sans-serif" font-size="13" font-weight="800" fill="#1D4ED8">Skew Line L₁ (dir b₁)</text>
+  <text x="162" y="136" font-family="system-ui, sans-serif" font-size="12.5" font-weight="800" fill="#1E3A8A">A₁ (a₁)</text>
+  <text x="386" y="96" font-family="system-ui, sans-serif" font-size="12.5" font-weight="800" fill="#1D4ED8">Skew Line L₁ (dir b₁)</text>
 
-  <!-- Skew Line L2 in lower plane (different direction) -->
   <line x1="110" y1="226" x2="522" y2="294" stroke="#059669" stroke-width="3.6" marker-end="url(#arrGreenSkew)"/>
   <circle cx="430" cy="279" r="5" fill="#047857"/>
-  <text x="442" y="297" font-family="system-ui, sans-serif" font-size="12.5" font-weight="800" fill="#065F46">A₂ (a₂)</text>
-  <text x="112" y="218" font-family="system-ui, sans-serif" font-size="13" font-weight="800" fill="#047857">Skew Line L₂ (dir b₂)</text>
+  <text x="442" y="302" font-family="system-ui, sans-serif" font-size="12.5" font-weight="800" fill="#065F46">A₂ (a₂)</text>
+  <text x="104" y="266" font-family="system-ui, sans-serif" font-size="12.5" font-weight="800" fill="#047857">Skew Line L₂ (dir b₂)</text>
 
-  <!-- Connecting vector (a2 - a1) -->
   <line x1="195" y1="149" x2="424" y2="275" stroke="#7C3AED" stroke-width="2.2" stroke-dasharray="6 4" marker-end="url(#arrPurpleSkew)"/>
-  <text x="225" y="220" font-family="system-ui, sans-serif" font-size="12" font-weight="800" fill="#6D28D9">a₂ - a₁</text>
+  <rect x="234" y="178" width="60" height="22" rx="6" fill="#FFFFFF" fill-opacity="0.94" stroke="#DDD6FE" stroke-width="1.2"/>
+  <text x="264" y="193" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" font-weight="800" fill="#6D28D9">a₂ - a₁</text>
 
-  <!-- Common Perpendicular (Shortest Distance d) between P on L1 and Q on L2 -->
   <line x1="330" y1="132" x2="330" y2="262" stroke="#DC2626" stroke-width="3.4"/>
   <circle cx="330" cy="132" r="5" fill="#DC2626"/>
   <circle cx="330" cy="262" r="5" fill="#DC2626"/>
-  <!-- Right angle markers at P and Q -->
   <polyline points="330,146 344,144 344,130" fill="none" stroke="#DC2626" stroke-width="1.8"/>
   <polyline points="330,248 344,250 344,264" fill="none" stroke="#DC2626" stroke-width="1.8"/>
 
-  <rect x="342" y="176" width="186" height="44" rx="9" fill="#FEF2F2" stroke="#EF4444" stroke-width="1.5"/>
-  <text x="435" y="195" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" font-weight="800" fill="#991B1B">Shortest Distance d</text>
-  <text x="435" y="211" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" font-weight="700" fill="#B91C1C">⊥ to both L₁ &amp; L₂ (along b₁ × b₂)</text>
+  <rect x="346" y="176" width="194" height="44" rx="9" fill="#FEF2F2" stroke="#EF4444" stroke-width="1.5"/>
+  <text x="443" y="195" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" font-weight="800" fill="#991B1B">Shortest Distance d</text>
+  <text x="443" y="211" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" font-weight="700" fill="#B91C1C">⊥ to both L₁ &amp; L₂ (along b₁ × b₂)</text>
 
-  <!-- Formula Banner -->
   <rect x="76" y="324" width="488" height="34" rx="9" fill="#FEF9C3" stroke="#EAB308" stroke-width="1.5"/>
   <text x="320" y="346" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12.5" font-weight="800" fill="#0F172A">
     d = |(a₂ - a₁) · (b₁ × b₂)| / |b₁ × b₂|
@@ -425,8 +415,48 @@ function buildSkewLinesSvg(title: string): string {
 }
 
 function buildCylinderSvg(text: string, title: string): string {
-  const sMatch = text.match(/surface\s+area\s*(?:of|=|is)?\s*(\d+(?:\.\d+)?\s*(?:π|pi)?)/i);
-  const sBadge = sMatch ? `Fixed Surface Area S = ${sMatch[1].replace(/pi/i, "π")}` : "Fixed Surface Area S = 2πr² + 2πrh";
+  const isFixedVolumeMinSA =
+    /\b(minimi[sz](?:e|ing)|minimum|least)\b[\s\S]{0,60}\bsurface\s+area\b/i.test(
+      text
+    ) ||
+    /\b(fixed|given|constant)\s+volume\b/i.test(text) ||
+    (/\bvolume\s*(?:of|=|is)\s*\d/i.test(text) &&
+      !/\b(fixed|given|constant)\s+surface\s+area\b/i.test(text));
+
+  const isFixedSAMaxVolume =
+    !isFixedVolumeMinSA &&
+    (/\b(maximi[sz](?:e|ing)|maximum|largest|greatest)\b[\s\S]{0,60}\bvolume\b/i.test(
+      text
+    ) ||
+      /\b(fixed|given|constant)\s+surface\s+area\b/i.test(text) ||
+      /\bsurface\s+area\s*(?:of|=|is)\s*\d/i.test(text));
+
+  let bottomBanner = "Volume V = πr²h   |   TSA = 2πr² + 2πrh";
+  let optBadge = "Optimal shape: h = 2r";
+
+  if (isFixedVolumeMinSA) {
+    const vMatch = text.match(
+      /volume\s*(?:of|=|is)?\s*(?:V\s*=\s*)?(\d+(?:\.\d+)?\s*(?:\\?pi|π)?(?:\s*(?:cm|m)(?:\^3|³)?)?)/i
+    );
+    const cleanVal = vMatch
+      ? vMatch[1].replace(/\\?pi/gi, "π").replace(/\^3/g, "³").trim()
+      : null;
+    bottomBanner = cleanVal
+      ? `Fixed Volume V = ${cleanVal}   |   Minimize TSA S = 2πr² + 2πrh`
+      : "Fixed Volume V = πr²h   |   Minimize TSA S = 2πr² + 2πrh";
+    optBadge = "Min Surface Area when h = 2r";
+  } else if (isFixedSAMaxVolume) {
+    const sMatch = text.match(
+      /surface\s+area\s*(?:of|=|is)?\s*(?:S\s*=\s*)?(\d+(?:\.\d+)?\s*(?:\\?pi|π)?(?:\s*(?:cm|m)(?:\^2|²)?)?)/i
+    );
+    const cleanVal = sMatch
+      ? sMatch[1].replace(/\\?pi/gi, "π").replace(/\^2/g, "²").trim()
+      : null;
+    bottomBanner = cleanVal
+      ? `Fixed Surface Area S = ${cleanVal}   |   Maximize Volume V = πr²h`
+      : "Fixed Surface Area S = 2πr² + 2πrh   |   Maximize Volume V = πr²h";
+    optBadge = "Max Volume when h = 2r";
+  }
 
   return `
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 385" width="1280" height="770">
@@ -437,48 +467,39 @@ function buildCylinderSvg(text: string, title: string): string {
     ${escXml(title.slice(0, 56).toUpperCase())}
   </text>
 
-  <!-- Cylinder Body -->
-  <path d="M 140 112 L 140 286 A 95 28 0 0 0 330 286 L 330 112 Z" fill="#DBEAFE" fill-opacity="0.72" stroke="#1D4ED8" stroke-width="2.6"/>
-  <!-- Hidden back arc of bottom base -->
-  <path d="M 140 286 A 95 28 0 0 1 330 286" fill="none" stroke="#1D4ED8" stroke-width="1.8" stroke-dasharray="6 4"/>
-  <!-- Top circular face -->
-  <ellipse cx="235" cy="112" rx="95" ry="28" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="2.6"/>
+  <path d="M 135 112 L 135 286 A 95 28 0 0 0 325 286 L 325 112 Z" fill="#DBEAFE" fill-opacity="0.72" stroke="#1D4ED8" stroke-width="2.6"/>
+  <path d="M 135 286 A 95 28 0 0 1 325 286" fill="none" stroke="#1D4ED8" stroke-width="1.8" stroke-dasharray="6 4"/>
+  <ellipse cx="230" cy="112" rx="95" ry="28" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="2.6"/>
 
-  <!-- Center axis -->
-  <line x1="235" y1="112" x2="235" y2="286" stroke="#475569" stroke-width="1.8" stroke-dasharray="5 4"/>
-  <circle cx="235" cy="112" r="4" fill="#0F172A"/>
-  <circle cx="235" cy="286" r="4" fill="#0F172A"/>
+  <line x1="230" y1="112" x2="230" y2="286" stroke="#475569" stroke-width="1.8" stroke-dasharray="5 4"/>
+  <circle cx="230" cy="112" r="4" fill="#0F172A"/>
+  <circle cx="230" cy="286" r="4" fill="#0F172A"/>
 
-  <!-- Radius r on top face -->
-  <line x1="235" y1="112" x2="330" y2="112" stroke="#DC2626" stroke-width="2.8"/>
-  <text x="282" y="103" text-anchor="middle" font-family="system-ui, sans-serif" font-size="14" font-weight="800" fill="#DC2626">r</text>
+  <line x1="230" y1="112" x2="325" y2="112" stroke="#DC2626" stroke-width="2.8"/>
+  <text x="277" y="103" text-anchor="middle" font-family="system-ui, sans-serif" font-size="14" font-weight="800" fill="#DC2626">r</text>
 
-  <!-- Height h dimension line -->
-  <line x1="354" y1="112" x2="354" y2="286" stroke="#059669" stroke-width="2.4"/>
-  <line x1="346" y1="112" x2="362" y2="112" stroke="#059669" stroke-width="2.2"/>
-  <line x1="346" y1="286" x2="362" y2="286" stroke="#059669" stroke-width="2.2"/>
-  <text x="372" y="204" font-family="system-ui, sans-serif" font-size="15" font-weight="800" fill="#047857">h</text>
+  <line x1="348" y1="112" x2="348" y2="286" stroke="#059669" stroke-width="2.4"/>
+  <line x1="340" y1="112" x2="356" y2="112" stroke="#059669" stroke-width="2.2"/>
+  <line x1="340" y1="286" x2="356" y2="286" stroke="#059669" stroke-width="2.2"/>
+  <text x="366" y="204" font-family="system-ui, sans-serif" font-size="15" font-weight="800" fill="#047857">h</text>
 
-  <!-- Curved surface callout -->
-  <text x="235" y="206" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" font-weight="800" fill="#1E3A8A">Curved Surface</text>
-  <text x="235" y="222" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" font-weight="700" fill="#1D4ED8">CSA = 2πrh</text>
+  <text x="230" y="206" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" font-weight="800" fill="#1E3A8A">Curved Surface</text>
+  <text x="230" y="222" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" font-weight="700" fill="#1D4ED8">CSA = 2πrh</text>
 
-  <!-- Right Info Card -->
-  <rect x="404" y="88" width="202" height="198" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.4"/>
-  <text x="505" y="114" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13" font-weight="800" fill="#0F172A">Right Circular Cylinder</text>
-  <line x1="422" y1="126" x2="588" y2="126" stroke="#E2E8F0" stroke-width="1.2"/>
+  <rect x="394" y="88" width="214" height="198" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.4"/>
+  <text x="501" y="114" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13" font-weight="800" fill="#0F172A">Right Circular Cylinder</text>
+  <line x1="412" y1="126" x2="590" y2="126" stroke="#E2E8F0" stroke-width="1.2"/>
 
-  <text x="422" y="150" font-family="system-ui, sans-serif" font-size="12" font-weight="800" fill="#DC2626">• Base Radius: r</text>
-  <text x="422" y="174" font-family="system-ui, sans-serif" font-size="12" font-weight="800" fill="#047857">• Height: h</text>
-  <text x="422" y="198" font-family="system-ui, sans-serif" font-size="12" font-weight="700" fill="#1E3A8A">• Volume: V = πr²h</text>
-  <text x="422" y="222" font-family="system-ui, sans-serif" font-size="12" font-weight="700" fill="#334155">• TSA = 2πr² + 2πrh</text>
+  <text x="412" y="150" font-family="system-ui, sans-serif" font-size="12" font-weight="800" fill="#DC2626">• Base Radius: r</text>
+  <text x="412" y="174" font-family="system-ui, sans-serif" font-size="12" font-weight="800" fill="#047857">• Height: h</text>
+  <text x="412" y="198" font-family="system-ui, sans-serif" font-size="12" font-weight="700" fill="#1E3A8A">• Volume: V = πr²h</text>
+  <text x="412" y="222" font-family="system-ui, sans-serif" font-size="12" font-weight="700" fill="#334155">• TSA = 2πr² + 2πrh</text>
 
-  <rect x="418" y="238" width="174" height="34" rx="8" fill="#FEF9C3" stroke="#EAB308" stroke-width="1.4"/>
-  <text x="505" y="259" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" font-weight="800" fill="#854D0E">Max Volume when h = 2r</text>
+  <rect x="406" y="238" width="190" height="34" rx="8" fill="#FEF9C3" stroke="#EAB308" stroke-width="1.4"/>
+  <text x="501" y="259" text-anchor="middle" font-family="system-ui, sans-serif" font-size="10.8" font-weight="800" fill="#854D0E">${escXml(optBadge)}</text>
 
-  <!-- Bottom Banner -->
-  <rect x="64" y="328" width="512" height="30" rx="8" fill="#EFF6FF" stroke="#3B82F6" stroke-width="1.3"/>
-  <text x="320" y="348" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12.5" font-weight="800" fill="#1E3A8A">${escXml(sBadge)}</text>
+  <rect x="48" y="328" width="544" height="30" rx="8" fill="#EFF6FF" stroke="#3B82F6" stroke-width="1.3"/>
+  <text x="320" y="348" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" font-weight="800" fill="#1E3A8A">${escXml(bottomBanner)}</text>
 </svg>`;
 }
 
@@ -517,6 +538,86 @@ function buildConeSvg(title: string): string {
 </svg>`;
 }
 
+function buildParabolaRectSvg(text: string, title: string): string {
+  const eqMatch = text.match(
+    /y\s*=\s*(\d+(?:\.\d+)?)\s*[-−]\s*(\d+(?:\.\d+)?)?\s*x(?:\^2|²)/i
+  );
+  const aVal = eqMatch ? parseFloat(eqMatch[1]) : 12;
+  const bVal = eqMatch && eqMatch[2] ? parseFloat(eqMatch[2]) : 1;
+  const aStr = Number.isInteger(aVal) ? String(aVal) : aVal.toFixed(1);
+  const bPrefix =
+    bVal === 1 ? "" : Number.isInteger(bVal) ? String(bVal) : bVal.toFixed(1);
+  const eqStr = `y = ${aStr} - ${bPrefix}x²`;
+
+  const cx = 320;
+  const axisY = 294;
+  const halfSpanPx = 192;
+  const topY = 82;
+  const heightPx = axisY - topY;
+  const rx = Math.round(halfSpanPx * 0.577);
+  const ry = Math.round(heightPx * (2 / 3));
+
+  const rootVal = Math.sqrt(aVal / bVal);
+  const rootLabel = Number.isInteger(rootVal)
+    ? String(rootVal)
+    : `√${Number.isInteger(aVal / bVal) ? aVal / bVal : (aVal / bVal).toFixed(1)}`;
+
+  const pts: string[] = [];
+  for (let i = -24; i <= 24; i++) {
+    const t = i / 24;
+    const px = cx + t * halfSpanPx;
+    const py = axisY - (1 - t * t) * heightPx;
+    pts.push(`${px.toFixed(1)},${py.toFixed(1)}`);
+  }
+
+  return `
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 385" width="1280" height="770">
+  <defs>
+    <pattern id="pGrid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <path d="M 24 0 L 0 0 0 24" fill="none" stroke="#E2E8F0" stroke-width="0.9"/>
+    </pattern>
+  </defs>
+
+  <rect width="640" height="385" rx="16" fill="#FFFFFF"/>
+  <rect x="16" y="42" width="608" height="327" rx="12" fill="url(#pGrid)" stroke="#CBD5E1" stroke-width="1.2"/>
+
+  <text x="22" y="28" font-family="system-ui, -apple-system, sans-serif" font-size="14" font-weight="800" fill="#0F172A">
+    ${escXml(title.slice(0, 48).toUpperCase())} (${escXml(eqStr)})
+  </text>
+
+  <line x1="68" y1="${axisY}" x2="572" y2="${axisY}" stroke="#334155" stroke-width="2"/>
+  <line x1="${cx}" y1="312" x2="${cx}" y2="62" stroke="#334155" stroke-width="1.8"/>
+  <text x="564" y="${axisY - 8}" font-family="system-ui, sans-serif" font-size="12" font-weight="800" fill="#334155">X</text>
+  <text x="${cx + 8}" y="72" font-family="system-ui, sans-serif" font-size="12" font-weight="800" fill="#334155">Y</text>
+
+  <polygon points="${cx - halfSpanPx},${axisY} ${pts.join(" ")} ${cx + halfSpanPx},${axisY}" fill="#EFF6FF" fill-opacity="0.72"/>
+
+  <rect x="${cx - rx}" y="${axisY - ry}" width="${2 * rx}" height="${ry}" fill="#FEF9C3" fill-opacity="0.88" stroke="#D97706" stroke-width="2.6"/>
+
+  <polyline points="${pts.join(" ")}" fill="none" stroke="#1D4ED8" stroke-width="3.2"/>
+
+  <circle cx="${cx}" cy="${topY}" r="4.5" fill="#1D4ED8"/>
+  <circle cx="${cx + rx}" cy="${axisY - ry}" r="5" fill="#DC2626"/>
+  <circle cx="${cx - rx}" cy="${axisY - ry}" r="4.5" fill="#D97706"/>
+  <circle cx="${cx}" cy="${axisY}" r="4" fill="#0F172A"/>
+
+  <text x="${cx + 10}" y="${topY + 4}" font-family="system-ui, sans-serif" font-size="12" font-weight="800" fill="#1E3A8A">Vertex (0, ${escXml(aStr)})</text>
+  <text x="${cx + rx + 10}" y="${axisY - ry - 4}" font-family="system-ui, sans-serif" font-size="12.5" font-weight="800" fill="#DC2626">P (x, y)</text>
+  <text x="${cx - rx - 10}" y="${axisY - ry - 4}" text-anchor="end" font-family="system-ui, sans-serif" font-size="12.5" font-weight="800" fill="#B45309">Q (-x, y)</text>
+  <text x="${cx}" y="${axisY - ry + 22}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13" font-weight="800" fill="#92400E">Width = 2x</text>
+  <text x="${cx + rx + 12}" y="${axisY - Math.round(ry / 2)}" font-family="system-ui, sans-serif" font-size="12.5" font-weight="800" fill="#047857">${escXml(eqStr)}</text>
+
+  <text x="${cx - halfSpanPx}" y="${axisY + 18}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" font-weight="700" fill="#1D4ED8">(-${escXml(rootLabel)}, 0)</text>
+  <text x="${cx + halfSpanPx}" y="${axisY + 18}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" font-weight="700" fill="#1D4ED8">(${escXml(rootLabel)}, 0)</text>
+  <text x="${cx}" y="${axisY + 18}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" font-weight="800" fill="#0F172A">O (0, 0)</text>
+
+  <rect x="68" y="328" width="504" height="30" rx="8" fill="#ECFDF5" stroke="#10B981" stroke-width="1.4"/>
+  <text x="320" y="348" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12.5" font-weight="800" fill="#065F46">
+    Width = 2x   |   Height ${escXml(eqStr)}   |   Area A(x) = 2x(${escXml(aStr)} - ${escXml(bPrefix)}x²)
+  </text>
+</svg>`;
+}
+
 function buildSemicircleRectSvg(text: string, title: string): string {
   const rMatch =
     text.match(/radius\s*(?:of|=|is)?\s*(\d+(?:\.\d+)?)/i) ??
@@ -526,7 +627,6 @@ function buildSemicircleRectSvg(text: string, title: string): string {
   const cx = 320;
   const cy = 296;
   const R = 185;
-  // Inscribed rectangle near optimal aspect ratio (angle = 45 deg -> x = R/sqrt(2), y = R/sqrt(2))
   const rx = Math.round(R * 0.707);
   const ry = Math.round(R * 0.707);
 
@@ -539,23 +639,18 @@ function buildSemicircleRectSvg(text: string, title: string): string {
     ${escXml(title.slice(0, 56).toUpperCase())} (RADIUS = ${escXml(rLabel)})
   </text>
 
-  <!-- Axes -->
   <line x1="76" y1="${cy}" x2="564" y2="${cy}" stroke="#475569" stroke-width="2"/>
   <line x1="${cx}" y1="${cy + 16}" x2="${cx}" y2="74" stroke="#64748B" stroke-width="1.5" stroke-dasharray="5 4"/>
 
-  <!-- Semicircle -->
   <path d="M ${cx - R} ${cy} A ${R} ${R} 0 0 1 ${cx + R} ${cy}" fill="#EFF6FF" fill-opacity="0.7" stroke="#1D4ED8" stroke-width="3"/>
 
-  <!-- Inscribed Rectangle -->
   <rect x="${cx - rx}" y="${cy - ry}" width="${2 * rx}" height="${ry}" fill="#FEF9C3" fill-opacity="0.82" stroke="#D97706" stroke-width="2.6"/>
 
-  <!-- Radius segment from O to (x, y) -->
   <line x1="${cx}" y1="${cy}" x2="${cx + rx}" y2="${cy - ry}" stroke="#DC2626" stroke-width="2.4" stroke-dasharray="6 4"/>
   <circle cx="${cx}" cy="${cy}" r="4.5" fill="#0F172A"/>
   <circle cx="${cx + rx}" cy="${cy - ry}" r="5" fill="#DC2626"/>
   <circle cx="${cx - rx}" cy="${cy - ry}" r="4.5" fill="#D97706"/>
 
-  <!-- Labels -->
   <text x="${cx}" y="${cy + 20}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12.5" font-weight="800" fill="#0F172A">O (0, 0)</text>
   <text x="${cx - R}" y="${cy + 20}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" font-weight="700" fill="#1D4ED8">(-${escXml(rLabel)}, 0)</text>
   <text x="${cx + R}" y="${cy + 20}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" font-weight="700" fill="#1D4ED8">(${escXml(rLabel)}, 0)</text>
@@ -566,7 +661,6 @@ function buildSemicircleRectSvg(text: string, title: string): string {
   <text x="${cx + rx + 12}" y="${cy - Math.round(ry / 2)}" font-family="system-ui, sans-serif" font-size="13" font-weight="800" fill="#047857">y = √(${escXml(rLabel)}² - x²)</text>
   <text x="${cx}" y="${cy - ry + 22}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13" font-weight="800" fill="#92400E">Width = 2x</text>
 
-  <!-- Formula Banner -->
   <rect x="86" y="328" width="468" height="30" rx="8" fill="#ECFDF5" stroke="#10B981" stroke-width="1.4"/>
   <text x="320" y="348" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12.5" font-weight="800" fill="#065F46">
     x² + y² = ${escXml(rLabel)}²   |   Area A(x) = 2x · √(${escXml(rLabel)}² - x²)
@@ -576,7 +670,9 @@ function buildSemicircleRectSvg(text: string, title: string): string {
 
 function buildTriangleRectSvg(text: string, title: string): string {
   const bMatch = text.match(/base\s*(?:of|=|is)?\s*(\d+(?:\.\d+)?)/i);
-  const hMatch = text.match(/(?:height|altitude)\s*(?:of|=|is)?\s*(\d+(?:\.\d+)?)/i);
+  const hMatch = text.match(
+    /(?:height|altitude)\s*(?:of|=|is)?\s*(\d+(?:\.\d+)?)/i
+  );
   const bLabel = bMatch ? bMatch[1] : "b";
   const hLabel = hMatch ? hMatch[1] : "h";
 
@@ -589,28 +685,22 @@ function buildTriangleRectSvg(text: string, title: string): string {
     ${escXml(title.slice(0, 56).toUpperCase())} (BASE = ${escXml(bLabel)}, HEIGHT = ${escXml(hLabel)})
   </text>
 
-  <!-- Outer Triangle -->
   <polygon points="320,80 120,296 520,296" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="3"/>
 
-  <!-- Inscribed Rectangle (half height, half base) -->
   <rect x="220" y="188" width="200" height="108" fill="#FEF9C3" fill-opacity="0.85" stroke="#D97706" stroke-width="2.6"/>
 
-  <!-- Altitude -->
   <line x1="320" y1="80" x2="320" y2="296" stroke="#059669" stroke-width="2" stroke-dasharray="5 4"/>
   <text x="328" y="142" font-family="system-ui, sans-serif" font-size="12.5" font-weight="800" fill="#047857">h - y</text>
   <text x="328" y="248" font-family="system-ui, sans-serif" font-size="13" font-weight="800" fill="#047857">y</text>
 
-  <!-- Width and Base Labels -->
   <text x="320" y="180" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13" font-weight="800" fill="#92400E">Width = x</text>
   <text x="320" y="315" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13" font-weight="800" fill="#1D4ED8">Base = ${escXml(bLabel)}</text>
 
-  <!-- Height dimension on right -->
   <line x1="548" y1="80" x2="548" y2="296" stroke="#059669" stroke-width="2"/>
   <line x1="540" y1="80" x2="556" y2="80" stroke="#059669" stroke-width="2"/>
   <line x1="540" y1="296" x2="556" y2="296" stroke="#059669" stroke-width="2"/>
   <text x="564" y="192" font-family="system-ui, sans-serif" font-size="13.5" font-weight="800" fill="#047857">${escXml(hLabel)}</text>
 
-  <!-- Formula Banner -->
   <rect x="86" y="328" width="468" height="30" rx="8" fill="#ECFDF5" stroke="#10B981" stroke-width="1.4"/>
   <text x="320" y="348" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12.5" font-weight="800" fill="#065F46">
     Similar Triangles: x / ${escXml(bLabel)} = (${escXml(hLabel)} - y) / ${escXml(hLabel)}   |   Max Area = (1/2) · Triangle Area
@@ -702,12 +792,20 @@ function tryBuildExactDiagramSvg(data: {
   if (
     /\bskew\s+lines?\b/i.test(combined) ||
     (/\bshortest\s+distance\b/i.test(combined) &&
-      /\b(lines?|vector|3d|three[-\s]?dimensional|cartesian)\b/i.test(combined) &&
+      /\b(lines?|vector|3d|three[-\s]?dimensional|cartesian)\b/i.test(
+        combined
+      ) &&
       !/\bparallel\b/i.test(combined))
   ) {
     return {
       svg: buildSkewLinesSvg(title),
       model: "crackly-exact-3d-skew-lines-svg",
+    };
+  }
+  if (/\bparabola\b/i.test(combined) && /\brectangle\b/i.test(combined)) {
+    return {
+      svg: buildParabolaRectSvg(combined, title),
+      model: "crackly-exact-parabola-rect-svg",
     };
   }
   if (/\bsemicircle\b/i.test(combined) && /\brectangle\b/i.test(combined)) {
