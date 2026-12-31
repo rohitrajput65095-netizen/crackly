@@ -31,6 +31,11 @@ import {
 import { CLASS_BANDS } from "@/data/curriculum";
 import { TEACHERS } from "@/data/teachers";
 import { parseVoiceStartCommand, useVoiceInput } from "@/hooks/useVoiceInput";
+import {
+  QUOTA_UPDATED_EVENT,
+  getDailyQuotaState,
+  type DailyQuotaState,
+} from "@/lib/plans";
 import { getTodayTimetableProgress } from "@/lib/timetableDb";
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/store/useAppStore";
@@ -58,6 +63,8 @@ interface LocalizedCopy {
   listeningLabel: string;
   voiceNoMatch: string;
   trustLine: string;
+  quotaLeft: (n: number) => string;
+  quotaExhausted: string;
   scrollDemoLabel: string;
   demoEyebrow: string;
   demoHeadingPre: string;
@@ -91,14 +98,20 @@ const COPY_BY_LANG: Record<LanguageMode, LocalizedCopy> = {
     heroHighlight: "seedha textbook style me.",
     heroSub:
       "Aarav Sir aur Ananya Ma'am har topic ko live diagram, clear voice aur topper-style notes ke saath step-by-step samjhate hain.",
-    heroInputPlaceholder: "Koi bhi chapter ya sawal likho (e.g. Convex lens ray diagram)...",
+    heroInputPlaceholder:
+      "Koi bhi chapter ya sawal likho (e.g. Convex lens ray diagram)...",
     heroAskBtn: "Start Lesson",
     ctaStart: "Browse Subjects",
     ctaScan: "Scan Photo",
     micLabel: "Bolkar topic batao",
     listeningLabel: "Sun raha hoon...",
     voiceNoMatch: "Class ya topic clear nahi mila — dobara bolo.",
-    trustLine: "100% Free • Live voice & diagrams • Hinglish, English & हिंदी",
+    trustLine:
+      "3 Free lessons/day + bonus unlocks • Live voice & diagrams • Hinglish, English & हिंदी",
+    quotaLeft: (n) =>
+      `Aaj ke ${n} free ${n === 1 ? "lesson" : "lessons"} baaki hain (plus bonus unlocks)`,
+    quotaExhausted:
+      "Aaj ki free limit poori ho gayi — bonus unlock ya kal dobara try karo",
     scrollDemoLabel: "Live interactive classroom dekho",
     demoEyebrow: "Live Classroom Preview",
     demoHeadingPre: "Dekho kaise",
@@ -135,14 +148,20 @@ const COPY_BY_LANG: Record<LanguageMode, LocalizedCopy> = {
     heroHighlight: "like a teacher beside you.",
     heroSub:
       "Aarav Sir and Ananya Ma'am draw live textbook diagrams, explain step-by-step in clear voice, and turn every chapter into crisp revision notes.",
-    heroInputPlaceholder: "Ask any chapter or question (e.g. Convex lens beyond 2F₁)...",
+    heroInputPlaceholder:
+      "Ask any chapter or question (e.g. Convex lens beyond 2F₁)...",
     heroAskBtn: "Start Lesson",
     ctaStart: "Browse Subjects",
     ctaScan: "Scan Photo",
     micLabel: "Speak a topic or question",
     listeningLabel: "Listening...",
     voiceNoMatch: "Didn't catch a class or topic — try again.",
-    trustLine: "Free access • Live voice & diagrams • Hinglish, English & Hindi",
+    trustLine:
+      "3 Free lessons/day + bonus unlocks • Live voice & diagrams • Hinglish, English & Hindi",
+    quotaLeft: (n) =>
+      `${n} free ${n === 1 ? "lesson" : "lessons"} left today (plus bonus unlocks)`,
+    quotaExhausted:
+      "Daily free limit reached — bonus unlocks or Pro plans available in classroom",
     scrollDemoLabel: "Scroll to watch the live classroom",
     demoEyebrow: "Live Classroom Preview",
     demoHeadingPre: "See a lesson",
@@ -179,14 +198,19 @@ const COPY_BY_LANG: Record<LanguageMode, LocalizedCopy> = {
     heroHighlight: "बिल्कुल असली टीचर की तरह।",
     heroSub:
       "आरव सर और अनन्या मैम लाइव डायग्राम, साफ आवाज़ और टॉपर-स्टाइल नोट्स के साथ हर अध्याय को आसान बनाते हैं।",
-    heroInputPlaceholder: "कोई भी अध्याय या सवाल लिखें (जैसे उत्तल लेंस किरण आरेख)...",
+    heroInputPlaceholder:
+      "कोई भी अध्याय या सवाल लिखें (जैसे उत्तल लेंस किरण आरेख)...",
     heroAskBtn: "लेसन शुरू करें",
     ctaStart: "विषय चुनें",
     ctaScan: "फोटो स्कैन",
     micLabel: "बोलकर सवाल पूछें",
     listeningLabel: "सुन रहा हूँ...",
     voiceNoMatch: "कक्षा या टॉपिक समझ नहीं आया — फिर बोलें।",
-    trustLine: "फ्री एक्सेस • लाइव आवाज़ व डायग्राम • हिंदी, Hinglish और English",
+    trustLine:
+      "रोज़ाना 3 फ्री लेसन + बोनस अनलॉक • लाइव आवाज़ व डायग्राम • हिंदी, Hinglish और English",
+    quotaLeft: (n) => `आज के ${n} फ्री लेसन शेष हैं (बोनस अनलॉक के साथ)`,
+    quotaExhausted:
+      "आज की फ्री सीमा पूरी हो गई — क्लासरूम में बोनस अनलॉक या कल फिर प्रयास करें",
     scrollDemoLabel: "लाइव क्लासरूम देखने के लिए स्क्रॉल करें",
     demoEyebrow: "लाइव क्लासरूम झलक",
     demoHeadingPre: "देखें हर कॉन्सेप्ट",
@@ -264,6 +288,7 @@ const LANGUAGE_OPTIONS: { id: LanguageMode; label: string }[] = [
 
 export function OpeningExperience() {
   const router = useRouter();
+  const [mounted, setMounted] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [showStickyMobileBar, setShowStickyMobileBar] = useState(false);
@@ -273,6 +298,9 @@ export function OpeningExperience() {
     total: 0,
     done: 0,
   });
+  const [quota, setQuota] = useState<DailyQuotaState>(() =>
+    getDailyQuotaState()
+  );
   const [infoToast, setInfoToast] = useState<string | null>(null);
   const [liveVoiceText, setLiveVoiceText] = useState("");
   const [heroPrompt, setHeroPrompt] = useState("");
@@ -302,6 +330,18 @@ export function OpeningExperience() {
   const activeBand = CLASS_BANDS.find((b) => b.id === classBand) ?? null;
   const activeStream: StreamOption | null =
     activeBand?.streams?.find((s) => s.id === selectedStream) ?? null;
+
+  useEffect(() => {
+    setMounted(true);
+    const syncQuota = () => setQuota(getDailyQuotaState());
+    syncQuota();
+    window.addEventListener(QUOTA_UPDATED_EVENT, syncQuota);
+    window.addEventListener("storage", syncQuota);
+    return () => {
+      window.removeEventListener(QUOTA_UPDATED_EVENT, syncQuota);
+      window.removeEventListener("storage", syncQuota);
+    };
+  }, []);
 
   useEffect(() => {
     setTimetableProgress(getTodayTimetableProgress(effectiveClass));
@@ -844,7 +884,30 @@ export function OpeningExperience() {
                     ))}
                   </div>
 
-                  <p className="mt-4 text-xs text-zinc-500">{copy.trustLine}</p>
+                  {/* R09: Transparent daily allowance readout before submission */}
+                  <p className="mt-4 text-xs text-zinc-600">{copy.trustLine}</p>
+                  {mounted && typeof quota.remaining === "number" && (
+                    <p
+                      className={cn(
+                        "mt-1.5 inline-flex items-center gap-1.5 rounded-full border px-3 py-0.5 text-[11px] font-semibold",
+                        quota.remaining > 0
+                          ? "border-emerald-200 bg-emerald-50/90 text-emerald-800"
+                          : "border-amber-200 bg-amber-50/90 text-amber-900"
+                      )}
+                    >
+                      <span
+                        className={cn(
+                          "h-1.5 w-1.5 rounded-full",
+                          quota.remaining > 0 ? "bg-emerald-500" : "bg-amber-500"
+                        )}
+                      />
+                      <span>
+                        {quota.remaining > 0
+                          ? copy.quotaLeft(quota.remaining)
+                          : copy.quotaExhausted}
+                      </span>
+                    </p>
+                  )}
                 </div>
 
                 {/* Bottom Scroll Cue into Live Demo Section */}

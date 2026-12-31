@@ -41,6 +41,120 @@ export interface ClassTimetable {
 
 const STORAGE_KEY = "crackly:study_timetable_v1";
 
+type SeniorStreamKind = "science_pcm" | "science_pcb" | "commerce" | "arts";
+
+function inferSeniorStream(
+  subject?: string | null
+): SeniorStreamKind | null {
+  if (!subject) return null;
+  const low = subject.trim().toLowerCase();
+  if (!low || low === "general") return null;
+
+  if (
+    /\b(accountancy|accounts|business\s+studies|bst|economics|eco)\b/.test(low)
+  ) {
+    return "commerce";
+  }
+  if (
+    /\b(history|geography|political\s+science|civics|sociology|psychology)\b/.test(
+      low
+    )
+  ) {
+    return "arts";
+  }
+  if (/\b(biology|botany|zoology)\b/.test(low)) {
+    return "science_pcb";
+  }
+  if (/\b(physics|chemistry|maths?|mathematics|computer\s+science|cs)\b/.test(low)) {
+    return "science_pcm";
+  }
+  return null;
+}
+
+/**
+ * Returns stream-aligned default subjects for Classes 11–12 when an activeSubject is known,
+ * so Commerce (Accountancy) never defaults to Physics/Chemistry slots.
+ */
+export function getStreamDefaultSubjects(
+  classLevel: number,
+  activeSubject?: string | null
+): string[] {
+  const allClassSubjects = getSubjectsForClass(classLevel);
+  const findCanonical = (candidate: string): string | null => {
+    const low = candidate.toLowerCase();
+    return (
+      allClassSubjects.find((s) => s.toLowerCase() === low) ??
+      allClassSubjects.find((s) => s.toLowerCase().includes(low)) ??
+      null
+    );
+  };
+
+  const activeCanonical = activeSubject ? findCanonical(activeSubject) : null;
+
+  if (classLevel >= 11) {
+    const stream = inferSeniorStream(activeSubject);
+    const streamOrder: Record<SeniorStreamKind, string[]> = {
+      commerce: ["Accountancy", "Business Studies", "Economics", "English"],
+      arts: ["History", "Geography", "Political Science", "English"],
+      science_pcb: ["Biology", "Chemistry", "Physics", "English"],
+      science_pcm: ["Physics", "Chemistry", "Maths", "Computer Science"],
+    };
+
+    if (stream) {
+      const matched = streamOrder[stream]
+        .map((s) => findCanonical(s) ?? s)
+        .filter((v, i, arr) => arr.indexOf(v) === i);
+
+      if (activeCanonical && matched.includes(activeCanonical)) {
+        return [
+          activeCanonical,
+          ...matched.filter((s) => s !== activeCanonical),
+        ].slice(0, 4);
+      }
+      return matched.slice(0, 4);
+    }
+  }
+
+  const base = allClassSubjects.slice(0, 4);
+  if (activeCanonical) {
+    return [activeCanonical, ...base.filter((s) => s !== activeCanonical)].slice(
+      0,
+      4
+    );
+  }
+  return base;
+}
+
+/**
+ * Checks whether an existing Class 11–12 timetable belongs to a completely different stream
+ * than the currently active subject (e.g. cached Science timetable when Commerce is selected).
+ */
+export function isTimetableStreamMismatch(
+  timetable: ClassTimetable | null,
+  activeSubject?: string | null
+): boolean {
+  if (!timetable || timetable.config.classLevel < 11 || !activeSubject) {
+    return false;
+  }
+  const activeStream = inferSeniorStream(activeSubject);
+  if (!activeStream) return false;
+
+  const focus = timetable.config.focusSubjects;
+  if (!focus || focus.length === 0) return false;
+
+  const hasMatchingSubject = focus.some(
+    (s) => s.toLowerCase() === activeSubject.trim().toLowerCase()
+  );
+  if (hasMatchingSubject) return false;
+
+  const focusStreams = focus
+    .map((s) => inferSeniorStream(s))
+    .filter((s): s is SeniorStreamKind => s !== null);
+
+  if (focusStreams.length === 0) return false;
+  return !focusStreams.includes(activeStream);
+}
+
 function readMap(): Record<string, ClassTimetable> {
   if (typeof window === "undefined") return {};
   try {
@@ -176,11 +290,12 @@ export function generateSmartTimetable(input: {
   dailyHours: number;
   preferredStart: PreferredWindow;
   examDate: string | null;
+  activeSubject?: string | null;
 }): ClassTimetable {
   const availableSubjects =
     input.subjects.length > 0
       ? input.subjects
-      : getSubjectsForClass(input.classLevel).slice(0, 4);
+      : getStreamDefaultSubjects(input.classLevel, input.activeSubject);
 
   const clampedHours = Math.min(8, Math.max(1, Math.round(input.dailyHours)));
   const slotsPerDay =
@@ -190,7 +305,6 @@ export function generateSmartTimetable(input: {
     Math.min(90, Math.round((clampedHours * 60) / slotsPerDay / 15) * 15)
   );
 
-  // Track chapter pointer per subject so every day progresses naturally through NCERT chapters
   const chapterCursor: Record<string, number> = {};
   const chapterMap: Record<string, ReturnType<typeof getNcertChapters>> = {};
   availableSubjects.forEach((sub) => {
@@ -348,6 +462,7 @@ export function addCustomSlot(
   );
 
   const next: ClassTimetable = {
+    ...existing,
     config: { ...existing.config, updatedAt: Date.now() },
     slots: nextSlots,
   };

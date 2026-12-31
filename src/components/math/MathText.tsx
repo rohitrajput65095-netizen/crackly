@@ -44,7 +44,7 @@ const UNICODE_SUP_MAP: Record<string, string> = {
 };
 
 const BARE_LATEX_CMD_REGEX =
-  /\\(?:frac|dfrac|tfrac|int|oint|sum|prod|lim|sqrt|sin|cos|tan|sec|csc|cot|arcsin|arccos|arctan|ln|log|exp|pi|theta|alpha|beta|gamma|delta|Delta|sigma|omega|phi|lambda|mu|circ|infty|cdot|times|div|pm|mp|le|leq|ge|geq|neq|approx|equiv|to|rightarrow|Rightarrow|Leftarrow|quad|qquad|left|right|vec|hat|bar|overline|underline|text|mathrm|mathbf|mathbb|begin|end)\b/;
+  /\\(?:frac|dfrac|tfrac|int|oint|sum|prod|lim|sqrt|sin|cos|tan|sec|csc|cot|arcsin|arccos|arctan|ln|log|exp|pi|theta|alpha|beta|gamma|delta|Delta|sigma|omega|Omega|phi|lambda|mu|circ|infty|cdot|times|div|pm|mp|le|leq|ge|geq|neq|approx|equiv|to|rightarrow|Rightarrow|Leftarrow|quad|qquad|left|right|vec|hat|bar|overline|underline|text|mathrm|mathbf|mathbb|begin|end|ohm|degree)\b/;
 
 const AUTO_INLINE_MATH_RE =
   /(\d+(?:\.\d+)?)\s*[x×]\s*10\^\{?([+-]?\d+)\}?|\b(s|sec|min|hr|m|cm|mm|km|mol|L|dm|kg|g)\^\{?([+-]?\d+)\}?|\b10\^([+-]?\d+)\b|([A-Za-z0-9]+(?:\^\\circ|\^\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}|_\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\})+)/g;
@@ -83,12 +83,39 @@ function stripMathDelimiters(raw: string): string {
   return trimmed;
 }
 
-function convertUnicodeMathToLatex(input: string): string {
+function sanitizeInvalidKatexCommands(input: string): string {
   let s = input;
 
-  // Integral with Unicode bounds like ∫₀ˣ or ∫₋₁¹
+  // Replace non-KaTeX macros commonly emitted by LLMs (prevents red KaTeX errors)
+  s = s
+    .replace(/\\ohms?\b/gi, "\\Omega")
+    .replace(/\\degrees?\b/gi, "^{\\circ}")
+    .replace(/\\celsius\b/gi, "^{\\circ}\\text{C}")
+    .replace(/\\micro\b/gi, "\\mu");
+
+  // Move math-mode \Omega / Ω / \mu / µ out of \text{...} or \mathrm{...} so KaTeX never throws
   s = s.replace(
-    /∫\s*([₀-₉₋₊ₓₜₐₙ∞]+)\s*([⁰-⁹⁻⁺ˣᵗⁿ∞]+)/g,
+    /\\(?:text|mathrm)\{([^{}]*?)(\s*(?:\\Omega|Ω|\\mu|µ|μ)\s*)([^{}]*?)\}/g,
+    (_m, before: string, sym: string, after: string) => {
+      const cleanSym = sym.includes("m") || /[µμ]/.test(sym) ? "\\mu" : "\\Omega";
+      const left = before.trim() ? `\\text{${before}}` : "";
+      const right = after.trim() ? `\\text{${after}}` : "";
+      return `${left}\\,${cleanSym}${right}`;
+    }
+  );
+
+  // Clean stray markdown bold asterisks accidentally placed inside $...$
+  s = s.replace(/\*\*/g, "");
+
+  return s;
+}
+
+function convertUnicodeMathToLatex(input: string): string {
+  let s = sanitizeInvalidKatexCommands(input);
+
+  // Integral with Unicode bounds like ∫₀ˣ or ∫₋₁¹ (includes Latin-1 ¹²³)
+  s = s.replace(
+    /∫\s*([₀-₉₋₊ₓₜₐₙ∞]+)\s*([⁰¹²³⁴-⁹⁻⁺ˣᵗⁿ∞]+)/g,
     (_m, lo: string, hi: string) =>
       `\\int_{${decodeUnicodeMap(lo, UNICODE_SUB_MAP)}}^{${decodeUnicodeMap(
         hi,
@@ -104,9 +131,9 @@ function convertUnicodeMathToLatex(input: string): string {
       `\\${fn.toLowerCase() === "cosec" ? "csc" : fn.toLowerCase()}^{-1}`
   );
 
-  // Remaining Unicode superscript & subscript runs (e.g., t², t⁴, x₀)
+  // Remaining Unicode superscript & subscript runs (including ¹²³)
   s = s.replace(
-    /([⁰-⁹⁻⁺ˣᵗⁿ]+)/g,
+    /([⁰¹²³⁴-⁹⁻⁺ˣᵗⁿ]+)/g,
     (_m, run: string) => `^{${decodeUnicodeMap(run, UNICODE_SUP_MAP)}}`
   );
   s = s.replace(
@@ -123,6 +150,7 @@ function convertUnicodeMathToLatex(input: string): string {
     .replace(/×/g, "\\times ")
     .replace(/·|⋅/g, "\\cdot ")
     .replace(/÷/g, "\\div ")
+    .replace(/±/g, "\\pm ")
     .replace(/≤/g, "\\le ")
     .replace(/≥/g, "\\ge ")
     .replace(/≠/g, "\\neq ")
@@ -133,7 +161,10 @@ function convertUnicodeMathToLatex(input: string): string {
     .replace(/ε/g, "\\varepsilon ")
     .replace(/α/g, "\\alpha ")
     .replace(/β/g, "\\beta ")
-    .replace(/Δ/g, "\\Delta ");
+    .replace(/Δ/g, "\\Delta ")
+    .replace(/Ω/g, "\\Omega ")
+    .replace(/[µμ]/g, "\\mu ")
+    .replace(/°/g, "^{\\circ}");
 }
 
 function stripAlignmentAmpersands(line: string): string {
@@ -162,7 +193,10 @@ function normalizeDisplayMultilineLatex(cleaned: string): string {
       .split(/\\\\(?:\[[^\]]*\])?|\r?\n+/)
       .map((l) => stripAlignmentAmpersands(l))
       .filter(Boolean);
-  } else if (!/\\begin\{/.test(cleaned) && (/\\\\/.test(cleaned) || /\r?\n/.test(cleaned))) {
+  } else if (
+    !/\\begin\{/.test(cleaned) &&
+    (/\\\\/.test(cleaned) || /\r?\n/.test(cleaned))
+  ) {
     rawLines = cleaned
       .split(/\\\\(?:\[[^\]]*\])?|\r?\n+/)
       .map((l) => stripAlignmentAmpersands(l))
@@ -179,6 +213,32 @@ function normalizeLatexInput(rawLatex: string): string {
   return convertUnicodeMathToLatex(stripMathDelimiters(rawLatex));
 }
 
+function formatReadableMathFallback(expr: string): string {
+  const readable = expr
+    .replace(/\\Omega\b/g, "Ω")
+    .replace(/\\mu\b/g, "µ")
+    .replace(/\\pi\b/g, "π")
+    .replace(/\\theta\b/g, "θ")
+    .replace(/\\times\b/g, "×")
+    .replace(/\\cdot\b/g, "·")
+    .replace(/\\pm\b/g, "±")
+    .replace(/\\le(?:q)?\b/g, "≤")
+    .replace(/\\ge(?:q)?\b/g, "≥")
+    .replace(/\\neq\b/g, "≠")
+    .replace(/\\approx\b/g, "≈")
+    .replace(/\\(?:text|mathrm|mathbf)\{([^{}]*)\}/g, "$1")
+    .replace(/\\d?t?frac\{([^{}]*)\}\{([^{}]*)\}/g, "($1)/($2)")
+    .replace(/\\[,;!]/g, " ")
+    .replace(/[{}]/g, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+
+  return readable
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+}
+
 function looksLikePureLatex(raw: string): boolean {
   const s = raw.trim();
   if (!s) return false;
@@ -187,7 +247,7 @@ function looksLikePureLatex(raw: string): boolean {
   const withoutCmds = s
     .replace(/\\(?:text|mathrm|mathbf|operatorname)\s*\{[^{}]*\}/g, " ")
     .replace(/\\[a-zA-Z]+/g, " ")
-    .replace(/[{}\[\]()^_0-9+\-*/=.,:;<>|!?∫₀-₉⁰-⁹ˣᵗ⁻⁺π√]/g, " ")
+    .replace(/[{}\[\]()^_0-9+\-*/=.,:;<>|!?∫₀-₉⁰¹²³⁴-⁹ˣᵗ⁻⁺π√Ω]/g, " ")
     .trim();
   const longWords = withoutCmds
     .split(/\s+/)
@@ -200,7 +260,6 @@ function autoWrapInlineMath(segment: string): string {
 
   let out = segment;
 
-  // Auto-wrap bare Unicode integral expressions (e.g., ∫₀ˣ (t² + 1)/(t⁴ + 1) dt = π/4)
   if (out.includes("∫")) {
     out = out.replace(
       /(∫[^\n,;.?!]*?\bd[a-zA-Z]\b(?:\s*=\s*[^\n,;.?!]+)?)/g,
@@ -246,38 +305,94 @@ export function renderLatexToHtml(
     /\\(?:frac|dfrac|int|sum|lim)\b/.test(cleaned)
       ? `\\displaystyle ${cleaned}`
       : cleaned;
+
   try {
     return katex.renderToString(expr, {
       displayMode,
-      throwOnError: false,
+      throwOnError: true,
       strict: false,
       trust: false,
     });
   } catch {
-    return cleaned
-      .replaceAll("&", "&amp;")
-      .replaceAll("<", "&lt;")
-      .replaceAll(">", "&gt;");
+    // Never emit red KaTeX parse-error spans in Notes or Classroom Board
+    return formatReadableMathFallback(cleaned);
   }
 }
 
-function renderBoldSegments(text: string, keyPrefix: string): ReactNode {
-  const parts = text.split(/(\*\*[^*]+\*\*)/g);
-  return parts.map((part, idx) => {
-    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
-      return (
-        <strong key={`${keyPrefix}-b-${idx}`} className="font-bold">
-          {part.slice(2, -2)}
-        </strong>
-      );
+/**
+ * R04: Splits top-level **...** bold spans BEFORE inline $...$ splitting so phrases
+ * like "**$R_1 = 6\,\Omega$ and $R_2 = 3\,\Omega$ across $12\text{ V}$**" render cleanly
+ * without leaking literal "**" asterisks.
+ */
+function splitTopLevelBold(
+  text: string
+): Array<{ bold: boolean; content: string }> {
+  if (!text.includes("**")) {
+    return [{ bold: false, content: text }];
+  }
+
+  const out: Array<{ bold: boolean; content: string }> = [];
+  let inSingleDollar = false;
+  let inDoubleDollar = false;
+  let boldStart = -1;
+  let cursor = 0;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "\\" && i + 1 < text.length) {
+      i += 1;
+      continue;
     }
-    return <Fragment key={`${keyPrefix}-t-${idx}`}>{part}</Fragment>;
-  });
+
+    if (ch === "$") {
+      if (text[i + 1] === "$") {
+        if (!inSingleDollar) {
+          inDoubleDollar = !inDoubleDollar;
+          i += 1;
+        }
+      } else if (!inDoubleDollar) {
+        inSingleDollar = !inSingleDollar;
+      }
+      continue;
+    }
+
+    if (
+      !inSingleDollar &&
+      !inDoubleDollar &&
+      ch === "*" &&
+      text[i + 1] === "*"
+    ) {
+      if (boldStart === -1) {
+        if (i > cursor) {
+          out.push({ bold: false, content: text.slice(cursor, i) });
+        }
+        boldStart = i + 2;
+        i += 1;
+      } else {
+        const inner = text.slice(boldStart, i);
+        if (inner.length > 0) {
+          out.push({ bold: true, content: inner });
+        }
+        boldStart = -1;
+        cursor = i + 2;
+        i += 1;
+      }
+    }
+  }
+
+  if (boldStart !== -1) {
+    // Unclosed "**" — strip stray opening markers instead of rendering raw "**"
+    out.push({ bold: false, content: text.slice(boldStart) });
+  } else if (cursor < text.length) {
+    out.push({ bold: false, content: text.slice(cursor) });
+  }
+
+  return out;
 }
 
 function renderPlainWithAutoMath(plain: string, keyPrefix: string): ReactNode {
   const wrapped = autoWrapInlineMath(plain);
-  if (wrapped === plain) return renderBoldSegments(plain, keyPrefix);
+  if (wrapped === plain) return plain;
 
   const subMatches = wrapped.split(/(\$(?!\s)[^$\n]+?(?<!\s)\$)/g);
   return subMatches.map((chunk, i) => {
@@ -290,12 +405,94 @@ function renderPlainWithAutoMath(plain: string, keyPrefix: string): ReactNode {
         />
       );
     }
+    return <Fragment key={`${keyPrefix}-ap-${i}`}>{chunk}</Fragment>;
+  });
+}
+
+function renderMathTokens(
+  text: string,
+  keyPrefix: string,
+  preferDisplayStyle: boolean
+): ReactNode {
+  if (!text) return null;
+
+  const regex =
+    /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$(?!\s)([^$\n]+?)(?<!\s)\$)/g;
+  const matches = Array.from(text.matchAll(regex));
+
+  if (matches.length === 0 && looksLikePureLatex(text)) {
+    const isComplex = /\\(?:begin|frac|dfrac|int|sum|lim)\b|∫/.test(text);
     return (
-      <Fragment key={`${keyPrefix}-ap-${i}`}>
-        {renderBoldSegments(chunk, `${keyPrefix}-${i}`)}
+      <span
+        className="crackly-math-inline inline-block max-w-full align-middle py-0.5"
+        dangerouslySetInnerHTML={{
+          __html: renderLatexToHtml(
+            text,
+            false,
+            preferDisplayStyle || isComplex
+          ),
+        }}
+      />
+    );
+  }
+
+  const nodes: ReactNode[] = [];
+  let lastIndex = 0;
+  let tokenIndex = 0;
+
+  for (const match of matches) {
+    const start = match.index ?? 0;
+    if (start > lastIndex) {
+      nodes.push(
+        <Fragment key={`${keyPrefix}-plain-${tokenIndex}`}>
+          {renderPlainWithAutoMath(
+            text.slice(lastIndex, start),
+            `${keyPrefix}-p-${tokenIndex}`
+          )}
+        </Fragment>
+      );
+    }
+
+    const token = match[0];
+    const isDisplay = token.startsWith("$$") || token.startsWith("\\[");
+    const html = renderLatexToHtml(token, isDisplay, preferDisplayStyle);
+
+    nodes.push(
+      isDisplay ? (
+        <span
+          key={`${keyPrefix}-math-${tokenIndex}`}
+          className="crackly-math-block my-2.5 block w-full max-w-full overflow-x-auto overflow-y-hidden py-2 text-center text-[17px] sm:text-[19px]"
+        >
+          <span
+            className="inline-block min-w-fit px-2 text-left"
+            dangerouslySetInnerHTML={{ __html: html }}
+          />
+        </span>
+      ) : (
+        <span
+          key={`${keyPrefix}-math-${tokenIndex}`}
+          className="crackly-math-inline inline align-baseline"
+          dangerouslySetInnerHTML={{ __html: html }}
+        />
+      )
+    );
+
+    lastIndex = start + token.length;
+    tokenIndex += 1;
+  }
+
+  if (lastIndex < text.length) {
+    nodes.push(
+      <Fragment key={`${keyPrefix}-tail-${tokenIndex}`}>
+        {renderPlainWithAutoMath(
+          text.slice(lastIndex),
+          `${keyPrefix}-tail-${tokenIndex}`
+        )}
       </Fragment>
     );
-  });
+  }
+
+  return nodes;
 }
 
 export function MathBlock({
@@ -336,81 +533,21 @@ export function MathText({
 }) {
   if (!text) return null;
 
-  const regex =
-    /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$(?!\s)([^$\n]+?)(?<!\s)\$)/g;
-  const matches = Array.from(text.matchAll(regex));
+  const segments = splitTopLevelBold(text);
 
-  if (matches.length === 0 && looksLikePureLatex(text)) {
-    const isComplex = /\\(?:begin|frac|dfrac|int|sum|lim)\b|∫/.test(text);
-    return (
-      <span
-        className={cn(
-          "crackly-math-inline inline-block max-w-full align-middle py-0.5",
-          className
-        )}
-        dangerouslySetInnerHTML={{
-          __html: renderLatexToHtml(
-            text,
-            false,
-            preferDisplayStyle || isComplex
-          ),
-        }}
-      />
-    );
-  }
-
-  const nodes: ReactNode[] = [];
-  let lastIndex = 0;
-  let tokenIndex = 0;
-
-  for (const match of matches) {
-    const start = match.index ?? 0;
-    if (start > lastIndex) {
-      nodes.push(
-        <Fragment key={`plain-${tokenIndex}`}>
-          {renderPlainWithAutoMath(
-            text.slice(lastIndex, start),
-            `p-${tokenIndex}`
-          )}
-        </Fragment>
-      );
-    }
-
-    const token = match[0];
-    const isDisplay = token.startsWith("$$") || token.startsWith("\\[");
-    const html = renderLatexToHtml(token, isDisplay, preferDisplayStyle);
-
-    nodes.push(
-      isDisplay ? (
-        <span
-          key={`math-${tokenIndex}`}
-          className="crackly-math-block my-2.5 block w-full max-w-full overflow-x-auto overflow-y-hidden py-2 text-center text-[17px] sm:text-[19px]"
-        >
-          <span
-            className="inline-block min-w-fit px-2 text-left"
-            dangerouslySetInnerHTML={{ __html: html }}
-          />
-        </span>
-      ) : (
-        <span
-          key={`math-${tokenIndex}`}
-          className="crackly-math-inline inline align-baseline"
-          dangerouslySetInnerHTML={{ __html: html }}
-        />
-      )
-    );
-
-    lastIndex = start + token.length;
-    tokenIndex += 1;
-  }
-
-  if (lastIndex < text.length) {
-    nodes.push(
-      <Fragment key={`tail-${tokenIndex}`}>
-        {renderPlainWithAutoMath(text.slice(lastIndex), `tail-${tokenIndex}`)}
-      </Fragment>
-    );
-  }
-
-  return <span className={className}>{nodes}</span>;
+  return (
+    <span className={className}>
+      {segments.map((seg, idx) =>
+        seg.bold ? (
+          <strong key={`seg-${idx}`} className="font-bold">
+            {renderMathTokens(seg.content, `b-${idx}`, preferDisplayStyle)}
+          </strong>
+        ) : (
+          <Fragment key={`seg-${idx}`}>
+            {renderMathTokens(seg.content, `t-${idx}`, preferDisplayStyle)}
+          </Fragment>
+        )
+      )}
+    </span>
+  );
 }

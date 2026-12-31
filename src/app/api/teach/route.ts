@@ -67,6 +67,37 @@ function normalizeLanguage(raw: unknown): ContractLanguageMode {
   return "hinglish";
 }
 
+function extractExplicitLanguageFromPrompt(
+  raw: string
+): ContractLanguageMode | null {
+  const text = raw.trim();
+  if (!text) return null;
+
+  if (
+    /\b(?:in\s+hinglish|hinglish\s+(?:mein|me|language)|explain\s+in\s+hinglish|teach\s+in\s+hinglish)\b/i.test(
+      text
+    )
+  ) {
+    return "hinglish";
+  }
+  if (
+    /\b(?:in\s+(?:pure\s+|simple\s+|clear\s+)?hindi|hindi\s+(?:mein|me|language)|explain\s+in\s+hindi|teach\s+in\s+hindi|devanagari)\b/i.test(
+      text
+    ) ||
+    /हिं?दी\s*में/.test(text)
+  ) {
+    return "hindi";
+  }
+  if (
+    /\b(?:in\s+(?:simple\s+|clear\s+|pure\s+)?english|english\s+(?:mein|me|only|language)|explain\s+in\s+english|teach\s+in\s+english|strictly\s+english)\b/i.test(
+      text
+    )
+  ) {
+    return "english";
+  }
+  return null;
+}
+
 function normalizeClassLevel(raw: unknown): number {
   if (typeof raw === "number" && Number.isFinite(raw)) {
     return Math.min(12, Math.max(1, Math.round(raw)));
@@ -169,6 +200,7 @@ function buildContractMeta(data: unknown): TeachContractMeta | null {
 
   const explicitClass = extractExplicitClassFromPrompt(prompt);
   const explicitSubject = extractExplicitSubjectFromPrompt(prompt);
+  const explicitLanguage = extractExplicitLanguageFromPrompt(prompt);
 
   const subject =
     explicitSubject ??
@@ -178,9 +210,9 @@ function buildContractMeta(data: unknown): TeachContractMeta | null {
     normalizeClassLevel(
       record.classLevel ?? record.grade ?? record.studentClass ?? record.classNum
     );
-  const language = normalizeLanguage(
-    record.language ?? record.languageMode ?? record.lang
-  );
+  const language =
+    explicitLanguage ??
+    normalizeLanguage(record.language ?? record.languageMode ?? record.lang);
 
   const guard = analyzeProblem({
     prompt,
@@ -209,7 +241,8 @@ function buildHeaders(
   stage: TeachStageName,
   startedAt: number,
   contractMeta?: TeachContractMeta | null,
-  model?: string | null
+  model?: string | null,
+  language?: ContractLanguageMode | null
 ): HeadersInit {
   const headers: Record<string, string> = {
     "Cache-Control": "no-store, max-age=0",
@@ -219,6 +252,10 @@ function buildHeaders(
 
   if (model) {
     headers["X-Crackly-Model"] = model;
+  }
+
+  if (language) {
+    headers["X-Crackly-Language"] = language;
   }
 
   if (contractMeta) {
@@ -382,10 +419,14 @@ export async function POST(req: Request) {
 
     const explicitClass = extractExplicitClassFromPrompt(parsed.data.topic);
     const explicitSubject = extractExplicitSubjectFromPrompt(parsed.data.topic);
+    const explicitLanguage = extractExplicitLanguageFromPrompt(
+      parsed.data.topic
+    );
     const resolvedData = {
       ...parsed.data,
       classLevel: explicitClass ?? parsed.data.classLevel,
       subject: explicitSubject ?? parsed.data.subject,
+      language: explicitLanguage ?? parsed.data.language,
     };
 
     const contractMeta = buildContractMeta(resolvedData);
@@ -406,7 +447,13 @@ export async function POST(req: Request) {
         ...(contractMeta ? { contractMeta } : {}),
       };
       return NextResponse.json(payload, {
-        headers: buildHeaders("step", startedAt, contractMeta, model),
+        headers: buildHeaders(
+          "step",
+          startedAt,
+          contractMeta,
+          model,
+          resolvedData.language
+        ),
       });
     } catch (err) {
       return formatErrorResponse(err, "step", startedAt, contractMeta);
@@ -422,10 +469,14 @@ export async function POST(req: Request) {
 
     const explicitClass = extractExplicitClassFromPrompt(parsed.data.topic);
     const explicitSubject = extractExplicitSubjectFromPrompt(parsed.data.topic);
+    const explicitLanguage = extractExplicitLanguageFromPrompt(
+      parsed.data.topic
+    );
     const resolvedData = {
       ...parsed.data,
       classLevel: explicitClass ?? parsed.data.classLevel,
       subject: explicitSubject ?? parsed.data.subject,
+      language: explicitLanguage ?? parsed.data.language,
     };
 
     const contractMeta = buildContractMeta(resolvedData);
@@ -446,7 +497,13 @@ export async function POST(req: Request) {
         ...(contractMeta ? { contractMeta } : {}),
       };
       return NextResponse.json(payload, {
-        headers: buildHeaders("wrapup", startedAt, contractMeta, model),
+        headers: buildHeaders(
+          "wrapup",
+          startedAt,
+          contractMeta,
+          model,
+          resolvedData.language
+        ),
       });
     } catch (err) {
       return formatErrorResponse(err, "wrapup", startedAt, contractMeta);
@@ -465,10 +522,12 @@ export async function POST(req: Request) {
 
   const explicitClass = extractExplicitClassFromPrompt(parsed.data.topic);
   const explicitSubject = extractExplicitSubjectFromPrompt(parsed.data.topic);
+  const explicitLanguage = extractExplicitLanguageFromPrompt(parsed.data.topic);
   const resolvedData = {
     ...parsed.data,
     classLevel: explicitClass ?? parsed.data.classLevel,
     subject: explicitSubject ?? parsed.data.subject,
+    language: explicitLanguage ?? parsed.data.language,
   };
 
   const contractMeta = buildContractMeta(resolvedData);
@@ -490,7 +549,13 @@ export async function POST(req: Request) {
         ...(contractMeta ? { contractMeta } : {}),
       };
       return NextResponse.json(payload, {
-        headers: buildHeaders("roadmap", startedAt, contractMeta, model),
+        headers: buildHeaders(
+          "roadmap",
+          startedAt,
+          contractMeta,
+          model,
+          resolvedData.language
+        ),
       });
     } catch (err) {
       return formatErrorResponse(err, "roadmap", startedAt, contractMeta);
@@ -512,7 +577,13 @@ export async function POST(req: Request) {
       ...(contractMeta ? { contractMeta } : {}),
     };
     return NextResponse.json(payload, {
-      headers: buildHeaders("full", startedAt, contractMeta, model),
+      headers: buildHeaders(
+        "full",
+        startedAt,
+        contractMeta,
+        model,
+        resolvedData.language
+      ),
     });
   } catch (err) {
     return formatErrorResponse(err, "full", startedAt, contractMeta);

@@ -203,7 +203,7 @@ const UI_COPY: Record<LanguageMode, Record<string, string>> = {
     pinnedToast: "Pinned to Starred History.",
     unpinnedToast: "Removed from Starred.",
     deletedToast: "Removed from history.",
-    clearedToast: "Cleared unstarred history for this subject.",
+    clearedToast: "Cleared unstarred history.",
     heroTitle: "Master any concept visually, step by step",
     recentHeading: "Recent Sessions",
     cancel: "Cancel",
@@ -278,7 +278,7 @@ const UI_COPY: Record<LanguageMode, Record<string, string>> = {
     pinnedToast: "Starred history me pin ho gaya!",
     unpinnedToast: "Star hata diya.",
     deletedToast: "History se delete ho gaya.",
-    clearedToast: "Is subject ki unstarred history saaf ho gayi.",
+    clearedToast: "Unstarred history saaf ho gayi.",
     heroTitle: "Har concept ko visually, step-by-step samjho",
     recentHeading: "Recent Sessions",
     cancel: "Cancel",
@@ -353,7 +353,7 @@ const UI_COPY: Record<LanguageMode, Record<string, string>> = {
     pinnedToast: "स्टार हिस्ट्री में पिन किया गया।",
     unpinnedToast: "स्टार हटाया गया।",
     deletedToast: "हिस्ट्री से हटाया गया।",
-    clearedToast: "इस विषय की अन-स्टार हिस्ट्री साफ की गई।",
+    clearedToast: "अन-स्टार हिस्ट्री साफ की गई।",
     heroTitle: "हर कॉन्सेप्ट को विज़ुअली और स्टेप-बाय-स्टेप समझें",
     recentHeading: "हाल की पढ़ाई",
     cancel: "रद्द करें",
@@ -415,8 +415,39 @@ function subjectsMatch(
 }
 
 /**
+ * R03: Explicit language instruction in user prompt takes precedence and syncs UI + narration + notes.
+ */
+function extractExplicitLanguageFromPrompt(raw: string): LanguageMode | null {
+  const text = raw.trim();
+  if (!text) return null;
+
+  if (
+    /\b(?:in\s+hinglish|hinglish\s+(?:mein|me|language)|explain\s+in\s+hinglish|teach\s+in\s+hinglish)\b/i.test(
+      text
+    )
+  ) {
+    return "hinglish";
+  }
+  if (
+    /\b(?:in\s+(?:pure\s+|simple\s+|clear\s+)?hindi|hindi\s+(?:mein|me|language)|explain\s+in\s+hindi|teach\s+in\s+hindi|devanagari)\b/i.test(
+      text
+    ) ||
+    /हिं?दी\s*में/.test(text)
+  ) {
+    return "hindi";
+  }
+  if (
+    /\b(?:in\s+(?:simple\s+|clear\s+|pure\s+)?english|english\s+(?:mein|me|only|language)|explain\s+in\s+english|teach\s+in\s+english|strictly\s+english)\b/i.test(
+      text
+    )
+  ) {
+    return "english";
+  }
+  return null;
+}
+
+/**
  * Q06: Resolve explicit class intent from the user prompt before falling back to store/10.
- * Handles "Class 12 Physics: ...", "Grade 9 Maths", "Std 11", "12th Physics", "कक्षा 12", etc.
  */
 function extractExplicitClassFromPrompt(raw: string): number | null {
   const text = raw.trim();
@@ -466,7 +497,6 @@ function extractExplicitSubjectFromPrompt(raw: string): string | null {
     [/\bhindi\b/i, "Hindi"],
   ];
 
-  // Check leading header / class+subject phrase first (first 60 chars)
   const lead = text.slice(0, 64);
   const hasExplicitHeaderCue =
     /\b(?:class|grade|std\.?|kaksha)\s*(?:1[0-2]|[1-9])\b|^\s*[A-Za-z ]{3,22}:/i.test(
@@ -515,8 +545,23 @@ function needsAutoVisualDiagram(
   title?: string | null
 ): boolean {
   const combined = `${topic} ${title ?? ""}`;
-  return /\b(ray\s+diagram|convex\s+lens|concave\s+lens|capacitor|capacitors|resistor|resistors|circuit|in\s+parallel|in\s+series|projectile|draw\s+a|labelled\s+diagram|parabola|semicircle|inscribed\s+rectangle|inscribed\s+triangle|right\s+circular\s+cylinder|cylinder|cone|ellipse|skew\s+lines|shortest\s+distance|water\s+cycle|carbon\s+cycle|nitrogen\s+cycle)\b/i.test(
-    combined
+  return (
+    /\b(ray\s+diagram|convex\s+lens|concave\s+lens|capacitor|capacitors|resistor|resistors|circuit|in\s+parallel|in\s+series|projectile|draw\s+a|labelled\s+diagram|labeled\s+diagram|parabola|semicircle|inscribed\s+rectangle|inscribed\s+triangle|right\s+circular\s+cylinder|cylinder|cone|ellipse|skew\s+lines|shortest\s+distance|water\s+cycle|carbon\s+cycle|nitrogen\s+cycle|plant\s+cell|animal\s+cell|cell\s*[—–-]\s*structure|cell\s+structure|parts\s+of\s+(?:a\s+)?(?:flowering\s+)?plant|getting\s+to\s+know\s+plants|roots?,?\s+stems?,?\s+leaves?|place\s+value|tens\s+and\s+ones|regrouping|regroup|base[-\s]?ten\s+blocks?)\b/i.test(
+      combined
+    ) ||
+    (/\b(apples?|oranges?|balls?|stars?|candies?|mangoes?|marbles?)\b/i.test(
+      combined
+    ) &&
+      /\b(add|addition|plus|count|pictures?|subtract|minus|take\s+away)\b|[+−-]/i.test(
+        combined
+      )) ||
+    (/\bpressure\b/i.test(combined) &&
+      /\b(force|contact\s+area|knife|sharp|blunt|pascal|block|table|thrust)\b/i.test(
+        combined
+      ) &&
+      !/\b(osmotic|vapour|vapor|blood\s+pressure|atmospheric|barometer)\b/i.test(
+        combined
+      ))
   );
 }
 
@@ -633,11 +678,6 @@ function resolveLessonContractMeta(
   };
 }
 
-/**
- * Enforces Phase 1 Single-Source-of-Truth Answer-Lock:
- * - Unbounded / ill-posed problems can never lock a fabricated finite answer or misleading visual.
- * - Validated answers stay strictly synchronized across Wrap-Up, NotesDrawer, and PDF export.
- */
 function applyContractLockToPlan(
   plan: LessonPlan,
   meta: LessonContractMeta
@@ -1018,7 +1058,6 @@ export default function ClassroomPage() {
     return () => window.clearInterval(id);
   }, [loading, webSearching]);
 
-  // Reset inner stage scroll cleanly to top when switching steps or wrapup
   useEffect(() => {
     if (stageScrollRef.current) {
       stageScrollRef.current.scrollTo({ top: 0, behavior: "instant" });
@@ -1031,15 +1070,33 @@ export default function ClassroomPage() {
   const displaySubject = mounted ? selectedSubject : null;
   const activeScopeKey = `${activeClass}::${normalizeNcertSubject(displaySubject)}`;
 
-  const classHistory = useMemo(
-    () =>
-      history.filter(
-        (item) =>
-          item.plan.classLevel === activeClass &&
-          subjectsMatch(item.plan.subject, displaySubject)
-      ),
-    [history, activeClass, displaySubject]
-  );
+  // R05: Never hide saved lessons behind an empty class/subject filter.
+  // Prioritize matching class/subject first while keeping all saved lessons accessible in HistoryDrawer.
+  const orderedHistory = useMemo(() => {
+    return [...history].sort((a, b) => {
+      const aInScope =
+        a.plan.classLevel === activeClass &&
+        subjectsMatch(a.plan.subject, displaySubject)
+          ? 1
+          : 0;
+      const bInScope =
+        b.plan.classLevel === activeClass &&
+        subjectsMatch(b.plan.subject, displaySubject)
+          ? 1
+          : 0;
+      if (aInScope !== bInScope) return bInScope - aInScope;
+      return (b.updatedAt ?? b.createdAt ?? 0) - (a.updatedAt ?? a.createdAt ?? 0);
+    });
+  }, [history, activeClass, displaySubject]);
+
+  const recentSessions = useMemo(() => {
+    const inScope = history.filter(
+      (item) =>
+        item.plan.classLevel === activeClass &&
+        subjectsMatch(item.plan.subject, displaySubject)
+    );
+    return inScope.length > 0 ? inScope : orderedHistory;
+  }, [history, orderedHistory, activeClass, displaySubject]);
 
   useEffect(() => {
     if (!mounted) return;
@@ -1068,7 +1125,6 @@ export default function ClassroomPage() {
     );
   }, [rawActiveRecord, contractMetaById]);
 
-  // Single locked record shared across Board, Wrap-Up, NotesDrawer, and PDF export
   const activeRecord = useMemo<SavedLessonRecord | null>(() => {
     if (!rawActiveRecord || !activeContractMeta) return rawActiveRecord;
     const lockedPlan = applyContractLockToPlan(
@@ -1481,9 +1537,6 @@ export default function ClassroomPage() {
     };
   }, [stopAudio]);
 
-  // =========================================================================
-  // 2-STAGE ON-DEMAND & BACKGROUND STEP / WRAPUP FETCHERS
-  // =========================================================================
   const ensureStepLoaded = useCallback(
     async (
       recordId: string,
@@ -1751,9 +1804,6 @@ export default function ClassroomPage() {
     []
   );
 
-  // =========================================================================
-  // VOICE NARRATION ENGINE (DECOUPLED TIMEOUT + LANGUAGE-LOCKED FALLBACK)
-  // =========================================================================
   const fetchAudioBlobUrl = useCallback(
     async (
       text: string,
@@ -1870,7 +1920,6 @@ export default function ClassroomPage() {
         contractMetaRef.current[activeRecordId]
       );
 
-      // Phase 1 Completion Gate: unbounded_or_ill_posed settles cleanly with locked null LaTeX + singularity explanation
       if (meta.verificationStatus === "unbounded_or_ill_posed") {
         setLessonFinished(true);
         return;
@@ -2275,7 +2324,14 @@ export default function ClassroomPage() {
     setWebResult(null);
 
     const storeNow = useAppStore.getState();
-    const targetLang = overrideLang ?? storeNow.language ?? activeLang;
+
+    // R03: Explicit prompt language ("in Hindi", "in English", "in Hinglish") takes precedence
+    const explicitLang = extractExplicitLanguageFromPrompt(clean);
+    const targetLang =
+      overrideLang ?? explicitLang ?? storeNow.language ?? activeLang;
+    if (targetLang !== storeNow.language) {
+      setLanguage(targetLang);
+    }
 
     // Q06: Resolve explicit class & subject from the prompt before defaulting to store/Class 10
     const explicitClass = extractExplicitClassFromPrompt(clean);
@@ -2288,7 +2344,6 @@ export default function ClassroomPage() {
       storeNow.selectedSubject ??
       "General";
 
-    // Keep global store & scope ref synchronized so syllabus banner, history, and notes share one class
     const nextScopeSub =
       targetSubject && targetSubject !== "General"
         ? targetSubject
@@ -2705,7 +2760,7 @@ export default function ClassroomPage() {
             extractExplicitSubjectFromPrompt(clean) ??
             displaySubject ??
             "General",
-          language: activeLang,
+          language: extractExplicitLanguageFromPrompt(clean) ?? activeLang,
         }),
       });
       const data = (await res.json()) as
@@ -2833,7 +2888,7 @@ export default function ClassroomPage() {
     if (targetSub && targetSub !== "General") {
       setSelectedSubject(targetSub);
     }
-    void askTeacher(payload.text, activeLang, false, {
+    void askTeacher(payload.text, undefined, false, {
       classLevel: targetClass,
       subject: targetSub && targetSub !== "General" ? targetSub : undefined,
     });
@@ -2985,7 +3040,8 @@ export default function ClassroomPage() {
           subject: activePlan.subject,
           classLevel: activePlan.classLevel,
           teacherId,
-          language: activeRecord.language,
+          language:
+            extractExplicitLanguageFromPrompt(clean) ?? activeRecord.language,
         }),
       });
       const data = (await res.json()) as DoubtApiResponse;
@@ -3107,7 +3163,7 @@ export default function ClassroomPage() {
 
   const handleClearUnstarred = () => {
     const toRemoveIds = new Set(
-      classHistory.filter((r) => !r.starred).map((r) => r.id)
+      orderedHistory.filter((r) => !r.starred).map((r) => r.id)
     );
     if (toRemoveIds.size === 0) return;
 
@@ -3752,46 +3808,59 @@ export default function ClassroomPage() {
         </button>
       </div>
 
-      <div className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-white/[0.06] pt-2">
-        <button
-          type="button"
-          disabled={loading || webSearching}
-          onClick={() => {
-            mic.stop();
-            setScanOpen(true);
-          }}
-          className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full bg-white/[0.04] px-3 text-[11px] font-medium text-[#D4D4D8] transition hover:bg-white/[0.09] hover:text-white"
-        >
-          <Camera className="h-3.5 w-3.5 text-[#818CF8]" />
-          <span>{ui.scanPhotoBtn}</span>
-        </button>
+      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={loading || webSearching}
+            onClick={() => {
+              mic.stop();
+              setScanOpen(true);
+            }}
+            className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full bg-white/[0.04] px-3 text-[11px] font-medium text-[#D4D4D8] transition hover:bg-white/[0.09] hover:text-white"
+          >
+            <Camera className="h-3.5 w-3.5 text-[#818CF8]" />
+            <span>{ui.scanPhotoBtn}</span>
+          </button>
 
-        <button
-          type="button"
-          disabled={loading || webSearching}
-          onClick={() => {
-            setWebSearchMode((prev) => !prev);
-            promptInputRef.current?.focus();
-          }}
-          className={cn(
-            "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-3 text-[11px] font-medium transition",
-            willRunWebSearch
-              ? "bg-[#818CF8]/25 text-[#E0E7FF]"
-              : "bg-white/[0.04] text-[#D4D4D8] hover:bg-white/[0.09] hover:text-white"
-          )}
-        >
-          <Globe className="h-3.5 w-3.5" />
-          <span>{autoDetectedWebQuery ? "Auto: Web" : "Web Search"}</span>
-        </button>
+          <button
+            type="button"
+            disabled={loading || webSearching}
+            onClick={() => {
+              setWebSearchMode((prev) => !prev);
+              promptInputRef.current?.focus();
+            }}
+            className={cn(
+              "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-3 text-[11px] font-medium transition",
+              willRunWebSearch
+                ? "bg-[#818CF8]/25 text-[#E0E7FF]"
+                : "bg-white/[0.04] text-[#D4D4D8] hover:bg-white/[0.09] hover:text-white"
+            )}
+          >
+            <Globe className="h-3.5 w-3.5" />
+            <span>{autoDetectedWebQuery ? "Auto: Web" : "Web Search"}</span>
+          </button>
+        </div>
+
+        {/* R09: Transparent daily allowance readout directly at lesson entry point */}
+        {mounted && typeof quota.remaining === "number" && (
+          <button
+            type="button"
+            onClick={() => openPricingModal("upgrade")}
+            className="text-[11px] font-medium text-[#A1A1AA] transition hover:text-white"
+            title="Daily free lessons remaining"
+          >
+            {quota.remaining > 0
+              ? `${quota.remaining} free ${quota.remaining === 1 ? "lesson" : "lessons"} left today`
+              : "Daily free limit reached — unlock more"}
+          </button>
+        )}
       </div>
     </form>
   );
 
   return (
     <div className="crackly-classroom-dark flex h-dvh w-full flex-col overflow-hidden bg-[#111113] text-[#F4F4F0]">
-      {/* =====================================================================
-          WHISPER-QUIET LOCKED TOP BAR
-      ===================================================================== */}
       <header className="z-30 grid h-14 w-full shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 border-b border-white/[0.06] bg-[#111113]/95 px-3 backdrop-blur-md sm:px-5">
         <div className="flex min-w-0 items-center gap-2">
           <button
@@ -3912,7 +3981,7 @@ export default function ClassroomPage() {
             type="button"
             onClick={() => setHistoryOpen(true)}
             className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#8A8A93] transition hover:bg-white/[0.06] hover:text-white"
-            title={`${ui.historyBtn} (${classHistory.length})`}
+            title={`${ui.historyBtn} (${orderedHistory.length})`}
             aria-label={ui.historyBtn}
           >
             <History className="h-4 w-4" />
@@ -3955,12 +4024,8 @@ export default function ClassroomPage() {
         </div>
       </header>
 
-      {/* =====================================================================
-          LOCKED 100dvh CLASSROOM SHELL (ZERO OUTER WINDOW SCROLL)
-      ===================================================================== */}
       {isBoardWorkspace && activePlan && activeRecord ? (
         <div className="grid min-h-0 w-full flex-1 grid-cols-1 overflow-hidden xl:grid-cols-[240px_minmax(0,1fr)]">
-          {/* LEFT LOCKED ROADMAP */}
           <div className="hidden h-full min-h-0 overflow-hidden xl:block">
             <LeftLessonSidebar
               title={activePlan.title}
@@ -3988,7 +4053,6 @@ export default function ClassroomPage() {
             />
           </div>
 
-          {/* RIGHT WORKSPACE: FIXED STAGE + DEDICATED VOICE DOCK STRIP */}
           <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden">
             <main
               ref={stageScrollRef}
@@ -4111,7 +4175,6 @@ export default function ClassroomPage() {
           </div>
         </div>
       ) : (
-        /* EMPTY STATE, PLANNING STATE, FOCUS MODE, OR OVERVIEW MODE */
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           <main
             ref={stageScrollRef}
@@ -4338,7 +4401,7 @@ export default function ClassroomPage() {
                   ))}
                 </div>
 
-                {classHistory.length > 0 && (
+                {recentSessions.length > 0 && (
                   <div className="mt-9 w-full text-left">
                     <div className="mb-3 flex items-center justify-between">
                       <span className="text-[10.5px] font-semibold uppercase tracking-[0.16em] text-[#71717A]">
@@ -4349,11 +4412,11 @@ export default function ClassroomPage() {
                         onClick={() => setHistoryOpen(true)}
                         className="text-xs font-medium text-[#A1A1AA] hover:text-white"
                       >
-                        View all ({classHistory.length})
+                        View all ({orderedHistory.length})
                       </button>
                     </div>
                     <div className="divide-y divide-white/[0.06] border-y border-white/[0.06]">
-                      {classHistory.slice(0, 4).map((rec) => (
+                      {recentSessions.slice(0, 4).map((rec) => (
                         <button
                           key={rec.id}
                           type="button"
@@ -4380,7 +4443,6 @@ export default function ClassroomPage() {
                 <p className="mt-6 text-xs text-[#52525B]">{ui.aiDisclaimer}</p>
               </div>
             ) : (
-              /* FOCUS MODE OR OVERVIEW MODE */
               <>
                 {renderContractSingularityBanner()}
                 <BeatStreamBoard
@@ -4458,9 +4520,6 @@ export default function ClassroomPage() {
         </div>
       )}
 
-      {/* =====================================================================
-          MOBILE / TABLET SLIDE-OVER LEFT ROADMAP DRAWER
-      ===================================================================== */}
       <AnimatePresence>
         {mobilePlanOpen && activePlan && activeRecord && (
           <motion.div
@@ -4524,9 +4583,6 @@ export default function ClassroomPage() {
         )}
       </AnimatePresence>
 
-      {/* =====================================================================
-          ON-DEMAND RIGHT AI TEACHER SLIDE-OVER DRAWER
-      ===================================================================== */}
       <AnimatePresence>
         {askDrawerOpen && activePlan && activeRecord && contextStepForTutor && (
           <motion.div
@@ -4590,13 +4646,10 @@ export default function ClassroomPage() {
         )}
       </AnimatePresence>
 
-      {/* =====================================================================
-          ALL EXISTING MODALS & DRAWERS (PRESERVED)
-      ===================================================================== */}
       <HistoryDrawer
         open={historyOpen}
         onClose={() => setHistoryOpen(false)}
-        history={classHistory}
+        history={orderedHistory}
         activeRecordId={activeRecordId}
         onSelectRecord={(rec) => openSavedRecord(rec, true)}
         onToggleStar={handleToggleStar}
@@ -4610,10 +4663,10 @@ export default function ClassroomPage() {
         onClose={() => setNotesOpen(false)}
         notesTab={notesTab}
         setNotesTab={setNotesTab}
-        history={classHistory}
+        history={orderedHistory}
         activeRecord={activeRecord}
         onSelectRecord={(rec: LessonRecordItem) => {
-          const full = classHistory.find((item) => item.id === rec.id);
+          const full = orderedHistory.find((item) => item.id === rec.id);
           if (full) openSavedRecord(full, true);
         }}
         copied={copied}
@@ -4697,7 +4750,6 @@ export default function ClassroomPage() {
         />
       )}
 
-      {/* Fullscreen Diagram Zoom Modal */}
       <AnimatePresence>
         {zoomOpen && activeRecord?.diagramUrl && (
           <motion.div
@@ -4736,7 +4788,6 @@ export default function ClassroomPage() {
         )}
       </AnimatePresence>
 
-      {/* Toast */}
       <AnimatePresence>
         {toast && (
           <motion.div

@@ -23,8 +23,10 @@ import {
   formatTime12h,
   generateSmartTimetable,
   getDaysUntilExam,
+  getStreamDefaultSubjects,
   getTodayDateKey,
   getTodayDayOfWeek,
+  isTimetableStreamMismatch,
   loadTimetable,
   toggleSlotCompletedToday,
   type ClassTimetable,
@@ -91,10 +93,13 @@ const COPY: Record<LanguageMode, Record<string, string>> = {
     noSlotsDay: "No sessions scheduled for this day.",
     doneToday: "completed today",
     close: "Close",
+    streamSwitchHint: "Saved plan uses another stream.",
+    streamSwitchAction: "Switch to current stream",
   },
   hinglish: {
     title: "Study Timetable",
-    subtitle: "NCERT chapters ke hisaab se smart daily schedule — 1 tap me padhai shuru karo.",
+    subtitle:
+      "NCERT chapters ke hisaab se smart daily schedule — 1 tap me padhai shuru karo.",
     setupTitle: "Apna Smart Timetable Banao",
     subjectsLabel: "Subjects Chuno",
     hoursLabel: "Roz Kitne Ghante Padhna Hai?",
@@ -115,10 +120,13 @@ const COPY: Record<LanguageMode, Record<string, string>> = {
     noSlotsDay: "Is din ke liye koi slot set nahi hai.",
     doneToday: "aaj complete hue",
     close: "Band Karo",
+    streamSwitchHint: "Saved plan dusri stream ka hai.",
+    streamSwitchAction: "Current stream pe switch karo",
   },
   hindi: {
     title: "स्टडी टाइमटेबल",
-    subtitle: "NCERT अध्यायों के अनुसार दैनिक शेड्यूल — एक टैप में पढ़ाई शुरू करें।",
+    subtitle:
+      "NCERT अध्यायों के अनुसार दैनिक शेड्यूल — एक टैप में पढ़ाई शुरू करें।",
     setupTitle: "अपना स्मार्ट टाइमटेबल बनाएं",
     subjectsLabel: "विषय चुनें",
     hoursLabel: "रोज़ाना पढ़ाई के घंटे",
@@ -139,6 +147,8 @@ const COPY: Record<LanguageMode, Record<string, string>> = {
     noSlotsDay: "इस दिन के लिए कोई स्लॉट नहीं है।",
     doneToday: "आज पूरे हुए",
     close: "बंद करें",
+    streamSwitchHint: "सेव किया गया प्लान दूसरी स्ट्रीम का है।",
+    streamSwitchAction: "वर्तमान स्ट्रीम चुनें",
   },
 };
 
@@ -158,6 +168,11 @@ export function TimetableModal({
   const classSubjects = useMemo(
     () => getSubjectsForClass(classLevel),
     [classLevel]
+  );
+
+  const streamDefaults = useMemo(
+    () => getStreamDefaultSubjects(classLevel, activeSubject),
+    [classLevel, activeSubject]
   );
 
   const [timetable, setTimetable] = useState<ClassTimetable | null>(null);
@@ -180,10 +195,29 @@ export function TimetableModal({
 
   useEffect(() => {
     if (!open) return;
-    const saved = loadTimetable(classLevel);
-    setTimetable(saved);
+    let saved = loadTimetable(classLevel);
     setSelectedDay(getTodayDayOfWeek());
     setAddingSlot(false);
+
+    // If a Class 11-12 timetable belongs to a different stream and has no recorded progress yet,
+    // align it automatically to the active stream (e.g. Commerce/Accountancy instead of Physics/Chemistry).
+    if (
+      saved &&
+      isTimetableStreamMismatch(saved, activeSubject) &&
+      saved.slots.every((s) => s.completedDates.length === 0)
+    ) {
+      saved = generateSmartTimetable({
+        classLevel,
+        subjects: streamDefaults,
+        dailyHours: saved.config.dailyHours,
+        preferredStart: saved.config.preferredStart,
+        examDate: saved.config.examDate,
+        activeSubject,
+      });
+      onTimetableUpdated?.();
+    }
+
+    setTimetable(saved);
 
     if (saved) {
       setSetupMode(false);
@@ -194,25 +228,24 @@ export function TimetableModal({
       setSlotSubject(
         activeSubject && classSubjects.includes(activeSubject)
           ? activeSubject
-          : saved.config.focusSubjects[0] ?? classSubjects[0] ?? "Mathematics"
+          : saved.config.focusSubjects[0] ??
+              streamDefaults[0] ??
+              classSubjects[0] ??
+              "Mathematics"
       );
     } else {
       setSetupMode(true);
-      const defaults = classSubjects.slice(0, Math.min(4, classSubjects.length));
-      if (
-        activeSubject &&
-        classSubjects.includes(activeSubject) &&
-        !defaults.includes(activeSubject)
-      ) {
-        defaults[defaults.length - 1] = activeSubject;
-      }
-      setPickedSubjects(defaults);
+      setPickedSubjects(streamDefaults);
       setDailyHours(3);
       setPreferredStart("both");
       setExamDate("");
-      setSlotSubject(activeSubject || defaults[0] || "Mathematics");
+      setSlotSubject(
+        activeSubject && classSubjects.includes(activeSubject)
+          ? activeSubject
+          : streamDefaults[0] ?? classSubjects[0] ?? "Mathematics"
+      );
     }
-  }, [open, classLevel, activeSubject, classSubjects]);
+  }, [open, classLevel, activeSubject, classSubjects, streamDefaults, onTimetableUpdated]);
 
   useEffect(() => {
     if (!open) return;
@@ -239,6 +272,7 @@ export function TimetableModal({
     s.completedDates.includes(todayKey)
   ).length;
   const daysLeft = getDaysUntilExam(timetable?.config.examDate ?? null);
+  const hasStreamMismatch = isTimetableStreamMismatch(timetable, activeSubject);
 
   const togglePickedSubject = (sub: string) => {
     setPickedSubjects((prev) => {
@@ -253,12 +287,29 @@ export function TimetableModal({
   const handleGenerate = () => {
     const generated = generateSmartTimetable({
       classLevel,
-      subjects: pickedSubjects.length > 0 ? pickedSubjects : classSubjects.slice(0, 3),
+      subjects: pickedSubjects.length > 0 ? pickedSubjects : streamDefaults,
       dailyHours,
       preferredStart,
       examDate: examDate.trim() || null,
+      activeSubject,
     });
     setTimetable(generated);
+    setSetupMode(false);
+    setAddingSlot(false);
+    onTimetableUpdated?.();
+  };
+
+  const handleSwitchToActiveStream = () => {
+    const generated = generateSmartTimetable({
+      classLevel,
+      subjects: streamDefaults,
+      dailyHours: timetable?.config.dailyHours ?? dailyHours,
+      preferredStart: timetable?.config.preferredStart ?? preferredStart,
+      examDate: timetable?.config.examDate ?? (examDate.trim() || null),
+      activeSubject,
+    });
+    setTimetable(generated);
+    setPickedSubjects(streamDefaults);
     setSetupMode(false);
     setAddingSlot(false);
     onTimetableUpdated?.();
@@ -300,6 +351,7 @@ export function TimetableModal({
   const handleResetAll = () => {
     clearTimetable(classLevel);
     setTimetable(null);
+    setPickedSubjects(streamDefaults);
     setSetupMode(true);
     setAddingSlot(false);
     onTimetableUpdated?.();
@@ -481,6 +533,21 @@ export function TimetableModal({
             </div>
           ) : (
             <div className="space-y-4">
+              {hasStreamMismatch && activeSubject && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs">
+                  <span className="font-bold text-amber-950">
+                    {copy.streamSwitchHint} ({activeSubject})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleSwitchToActiveStream}
+                    className="rounded-full border border-ink bg-highlight px-3 py-1 text-[11px] font-extrabold text-ink hover:brightness-95"
+                  >
+                    {copy.streamSwitchAction}
+                  </button>
+                </div>
+              )}
+
               {/* Day Selector + Actions */}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1">
