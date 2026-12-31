@@ -3,11 +3,13 @@
 import { useMemo, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Clock,
   Download,
   Eye,
   EyeOff,
@@ -18,6 +20,7 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
+  ShieldCheck,
   Sparkles,
   Trophy,
   XCircle,
@@ -35,6 +38,7 @@ import type {
   LessonPlan,
   LessonRoadmap,
   LessonStep,
+  MathVerificationReport,
 } from "@/types/lesson";
 
 export type ClassroomViewMode = "board" | "focus" | "overview";
@@ -131,6 +135,131 @@ function stripStepPrefix(heading: string): string {
     .trim()
     .replace(/^(?:step\s*\d+\s*[:.\-–—]\s*|\d+\s*[.):\-–—]\s*)/i, "")
     .trim();
+}
+
+export function FinalAnswerVerificationCard({
+  finalAnswer,
+  verificationNote,
+  mathVerification,
+  fallbackBadge,
+}: {
+  finalAnswer: string | null | undefined;
+  verificationNote: string | null | undefined;
+  mathVerification: MathVerificationReport | null | undefined;
+  fallbackBadge: string;
+}) {
+  if (!finalAnswer && !verificationNote && !mathVerification) return null;
+
+  const status = mathVerification?.status ?? null;
+  const isVerified = status === "verified";
+  const isFailed = status === "failed_validation";
+  const isPending = status === "validation_pending";
+  const isNeedsReview = status === "needs_review";
+
+  const borderAndBg = isFailed
+    ? "border-rose-400/50 bg-rose-500/[0.08]"
+    : isNeedsReview
+      ? "border-amber-400/45 bg-amber-500/[0.08]"
+      : isPending
+        ? "border-[#818CF8]/45 bg-[#818CF8]/[0.08]"
+        : isVerified
+          ? "border-[#6EE7B7]/45 bg-[#6EE7B7]/[0.08]"
+          : !finalAnswer && verificationNote
+            ? "border-amber-400/45 bg-amber-500/[0.08]"
+            : "border-[#6EE7B7]/35 bg-white/[0.02]";
+
+  const badgeTone = isFailed
+    ? "text-rose-300"
+    : isNeedsReview || (!finalAnswer && Boolean(verificationNote))
+      ? "text-amber-300"
+      : isPending
+        ? "text-[#C7D2FE]"
+        : "text-[#6EE7B7]";
+
+  const badgeLabel = isVerified
+    ? "Verified Final Answer"
+    : isFailed
+      ? "Verification Warning — Check Steps"
+      : isPending
+        ? "Verification Pending"
+        : isNeedsReview
+          ? "Needs Manual Review"
+          : !finalAnswer && verificationNote
+            ? "Domain / Boundary Notice"
+            : fallbackBadge;
+
+  const detailText =
+    verificationNote?.trim() || mathVerification?.summary?.trim() || null;
+
+  return (
+    <div className={cn("rounded-xl border px-4 py-3.5", borderAndBg)}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p
+          className={cn(
+            "inline-flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-[0.14em]",
+            badgeTone
+          )}
+        >
+          {isVerified ? (
+            <ShieldCheck className="h-3.5 w-3.5" />
+          ) : isFailed ? (
+            <XCircle className="h-3.5 w-3.5" />
+          ) : isPending ? (
+            <Clock className="h-3.5 w-3.5" />
+          ) : isNeedsReview || (!finalAnswer && Boolean(verificationNote)) ? (
+            <AlertTriangle className="h-3.5 w-3.5" />
+          ) : (
+            <CheckCircle2 className="h-3.5 w-3.5" />
+          )}
+          <span>{badgeLabel}</span>
+        </p>
+
+        {isVerified &&
+          mathVerification?.numericError !== null &&
+          mathVerification?.numericError !== undefined && (
+            <span className="font-mono text-[10px] text-[#6EE7B7]/80">
+              residual {mathVerification.numericError.toExponential(1)}
+            </span>
+          )}
+      </div>
+
+      {finalAnswer && (
+        <p className="mt-1.5 text-[15px] font-medium text-white">
+          <MathText text={autoFormatMathText(finalAnswer)} />
+        </p>
+      )}
+
+      {detailText && (
+        <p className="mt-1.5 text-xs leading-relaxed text-[#D4D4D8]">
+          <MathText text={autoFormatMathText(detailText)} />
+        </p>
+      )}
+
+      {isFailed && mathVerification?.computedAnswer && (
+        <p className="mt-1.5 font-mono text-xs text-rose-200">
+          Independent check: {mathVerification.computedAnswer}
+        </p>
+      )}
+
+      {isNeedsReview && (
+        <p className="mt-1.5 text-[11px] text-amber-200/85">
+          Automated symbolic/numeric validation could not independently confirm
+          every step here — cross-check final values against NCERT.
+        </p>
+      )}
+
+      {mathVerification?.warnings && mathVerification.warnings.length > 0 && (
+        <ul className="mt-2 space-y-1 border-t border-white/[0.08] pt-2 text-[11px] text-amber-200/90">
+          {mathVerification.warnings.map((w, idx) => (
+            <li key={idx} className="flex items-start gap-1.5">
+              <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0 text-amber-300" />
+              <span>{w}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
 }
 
 export function getStepBeats(
@@ -492,21 +621,12 @@ export function BeatStreamBoard({
           </div>
         ) : (
           <>
-            {plan.finalAnswer && (
-              <div className="border-l-2 border-[#6EE7B7] pl-4">
-                <p className="text-[10.5px] font-semibold uppercase tracking-[0.14em] text-[#6EE7B7]">
-                  {ui.finalAnsBadge}
-                </p>
-                <p className="mt-1 text-[15px] font-medium text-white">
-                  <MathText text={autoFormatMathText(plan.finalAnswer)} />
-                </p>
-                {plan.verificationNote && (
-                  <p className="mt-1 text-xs text-[#8A8A93]">
-                    <MathText text={autoFormatMathText(plan.verificationNote)} />
-                  </p>
-                )}
-              </div>
-            )}
+            <FinalAnswerVerificationCard
+              finalAnswer={plan.finalAnswer}
+              verificationNote={plan.verificationNote}
+              mathVerification={plan.mathVerification}
+              fallbackBadge={ui.finalAnsBadge}
+            />
 
             {plan.quickChecks.length > 0 && (
               <section className="space-y-4">

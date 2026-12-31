@@ -60,8 +60,9 @@ export function preprocessUnicodeMath(raw: string): string {
     .replace(/√\s*([a-zA-Z0-9.]+)/g, "\\sqrt{$1}");
 
   // Convert Unicode integral bounds like ∫₀ˣ or ∫₋₁¹ into LaTeX \int_{a}^{b}
+  // Explicitly include Latin-1 superscripts ¹²³ alongside U+2070..U+2079
   s = s.replace(
-    /∫\s*([₀-₉₋₊ₓₜₐₙ∞]+)\s*([⁰-⁹⁻⁺ˣᵗⁿ∞]+)/g,
+    /∫\s*([₀-₉₋₊ₓₜₐₙ∞]+)\s*([⁰¹²³⁴-⁹⁻⁺ˣᵗⁿ∞]+)/g,
     (_m, lo: string, hi: string) =>
       `\\int_{${decodeUnicodeRun(lo, UNICODE_SUBSCRIPT_MAP)}}^{${decodeUnicodeRun(
         hi,
@@ -76,8 +77,8 @@ export function preprocessUnicodeMath(raw: string): string {
     return `a${f}`;
   });
 
-  // Convert remaining Unicode superscript runs like t² + 1 -> t^(2) + 1
-  s = s.replace(/([⁰-⁹⁻⁺ˣᵗⁿ]+)/g, (_m, run: string) => {
+  // Convert remaining Unicode superscript runs including ¹²³ (e.g. t² + 1 -> t^2 + 1)
+  s = s.replace(/([⁰¹²³⁴-⁹⁻⁺ˣᵗⁿ]+)/g, (_m, run: string) => {
     const decoded = decodeUnicodeRun(run, UNICODE_SUPERSCRIPT_MAP);
     return decoded.length === 1 ? `^${decoded}` : `^(${decoded})`;
   });
@@ -1233,6 +1234,40 @@ export function parseMathProblem(rawProblem: string): ParsedMathProblem | null {
     }
   }
 
+  // Plain-English definite integral: "integral of x^2 on [0, 1]" or "integral of x from 0 to 2"
+  if (!pre.includes("=") && !pre.includes("\\int")) {
+    const wordBracket =
+      /\b(?:definite\s+)?(?:integral|integrate)\s+(?:of\s+)?([^\n,;]+?)\s+(?:on|over|in)\s*\[\s*([^,\]]+)\s*,\s*([^\]]+)\s*\]/i.exec(
+        pre
+      );
+    const wordFromTo =
+      /\b(?:definite\s+)?(?:integral|integrate)\s+(?:of\s+)?([^\n,;]+?)\s+from\s+(?:[a-zA-Z]\s*=\s*)?([^\s,;]+)\s+to\s+(?:[a-zA-Z]\s*=\s*)?([^\s,;.?]+)/i.exec(
+        pre
+      );
+    const wm = wordBracket ?? wordFromTo;
+    if (wm) {
+      const rawIntegrand = wm[1].replace(/\s*d[xt]\s*$/i, "").trim();
+      const loVal = evaluateConstantExpression(wm[2].trim());
+      const hiVal = evaluateConstantExpression(wm[3].trim());
+      const v = /\bt\b/.test(rawIntegrand) && !/\bx\b/.test(rawIntegrand) ? "t" : "x";
+      if (
+        loVal !== null &&
+        hiVal !== null &&
+        compileMathExpression(rawIntegrand, v)
+      ) {
+        return {
+          kind: "definite_integral",
+          integrand: rawIntegrand,
+          integrationVar: v,
+          lowerVal: loVal,
+          upperVal: hiVal,
+          lowerRaw: wm[2].trim(),
+          upperRaw: wm[3].trim(),
+        };
+      }
+    }
+  }
+
   const strippedPrompt = pre
     .replace(
       /^(?:find\s+all\s+real\s+values?\s+of\s+[a-zA-Z]\s+(?:satisfying|such\s+that|for\s+which)|solve(?:\s+for\s+[a-zA-Z])?|find\s+[a-zA-Z]\s+(?:if|when|such\s+that))\s*:?\s*/i,
@@ -1587,8 +1622,6 @@ function classifyEquationLhs(lhsRaw: string): ExtractedEquation["kind"] {
   ) {
     return "first_derivative";
   }
-  // Only named objective functions are "primary" — bare "y" is intentionally excluded
-  // because geometry/area problems reuse "y = ..." for multiple distinct lines and curves.
   if (
     /^(?:a|area|volume|a\s*\(\\?theta\)|a\s*\(θ\)|a\s*\(x\)|a\s*\(y\)|v\s*\(x\)|f\s*\(x\))$/i.test(
       lhs.replace(/\\(?:text|mathrm|textbf)\{([^{}]+)\}/g, "$1").trim()
@@ -1662,13 +1695,11 @@ export function extractEquationChain(
   const equations: ExtractedEquation[] = [];
 
   stepMathLatex.forEach((block, stepIndex) => {
-    // Reset continuation state per step so a later step never inherits a prior step's LHS
     let lastLhs = "";
     let lastKind: ExtractedEquation["kind"] = "other";
 
     for (const line of splitLatexLines(block)) {
       if (!line.includes("=")) continue;
-      // Record whether the raw line actually begins with "=" BEFORE unwrapping/stripping \text{...}
       const isOriginalContinuation = /^\s*=/.test(line);
 
       const cleaned = line
@@ -1691,8 +1722,6 @@ export function extractEquationChain(
             ) {
               return " ; ";
             }
-            // Preserve identifier labels like \text{Height}, \text{Width}, \text{Area}, \text{Volume}
-            // so "\text{Height} = x" never loses its LHS and becomes a false "= x" continuation.
             return ` ${trimmed} `;
           }
         )
@@ -1863,6 +1892,251 @@ export function parseEllipseOptimizationProblem(
   };
 }
 
+// ============================================================================
+// Q02 + Q03: PARABOLA TANGENT-TRIANGLE & CANONICAL OPTIMIZATION VERIFIER
+// ============================================================================
+
+interface ParabolaTangentSpec {
+  c: number;
+  k: number;
+  aOpt: number;
+  minArea: number;
+  xInterceptAtOpt: number;
+  yInterceptAtOpt: number;
+  asksMax: boolean;
+  asksMin: boolean;
+}
+
+function parseParabolaTangentTriangleProblem(
+  problemText: string
+): ParabolaTangentSpec | null {
+  const pre = preprocessUnicodeMath(problemText);
+  const low = pre.toLowerCase();
+
+  const hasTangent = /\btangent\b/.test(low);
+  const hasTriangleOrAxes =
+    /\b(triangle|coordinate\s+axes|x[-\s]?axis\s+and\s+y[-\s]?axis|axes)\b/.test(
+      low
+    );
+  const hasArea = /\barea\b/.test(low);
+  if (!hasTangent || !hasTriangleOrAxes || !hasArea) return null;
+
+  const eqMatch =
+    /y\s*=\s*(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)?\s*\*?\s*x\^\{?2\}?/i.exec(
+      pre
+    );
+  if (!eqMatch) return null;
+
+  const c = Number(eqMatch[1]);
+  const k = eqMatch[2] ? Number(eqMatch[2]) : 1;
+  if (!Number.isFinite(c) || c <= 0 || !Number.isFinite(k) || k <= 0) {
+    return null;
+  }
+
+  const aOpt = Math.sqrt(c / (3 * k));
+  const yInterceptAtOpt = c + k * aOpt * aOpt;
+  const xInterceptAtOpt = yInterceptAtOpt / (2 * k * aOpt);
+  const minArea = 0.5 * xInterceptAtOpt * yInterceptAtOpt;
+
+  return {
+    c,
+    k,
+    aOpt,
+    minArea,
+    xInterceptAtOpt,
+    yInterceptAtOpt,
+    asksMax: /\b(maximi[sz]e|maximum|largest|greatest)\b/.test(low),
+    asksMin: /\b(minimi[sz]e|minimum|smallest|least)\b/.test(low),
+  };
+}
+
+function validateParabolaTangentTriangle(input: {
+  spec: ParabolaTangentSpec;
+  claimedRaw: string | null;
+  stepMathLatex: string[];
+  stepNarrations: string[];
+  existingChecks: MathCheckItem[];
+  retried?: boolean;
+  now: number;
+}): MathVerificationReport {
+  const { spec, claimedRaw, stepMathLatex, stepNarrations, now } = input;
+  const checks: MathCheckItem[] = [...input.existingChecks];
+  const warnings: string[] = [];
+  const failures: string[] = [];
+
+  const aOptFmt = Number(spec.aOpt.toFixed(6));
+  const aOptSq = spec.c / (3 * spec.k);
+  const minAreaFmt = Number(spec.minArea.toFixed(6));
+  const computedAnswerStr = `Minimum area = ${minAreaFmt} at a = ${aOptFmt}; no finite maximum (unbounded as a -> 0+ or a -> ∞)`;
+
+  const combinedText = preprocessUnicodeMath(
+    [...stepMathLatex, ...stepNarrations, claimedRaw ?? ""].join("\n")
+  );
+
+  // Q02: Detect contradictory intermediate stationary point claims in narration/math (e.g. a^2 = 12 or a = 2√3 when a = 2)
+  const aSqMatches = Array.from(
+    combinedText.matchAll(/\ba\s*\^\s*\{?2\}?\s*=\s*([^,;.\n$]+)/gi)
+  );
+  for (const m of aSqMatches) {
+    const rhsClean = m[1]
+      .replace(/\b(?:or|and|so|since|gives|which|is|for|when|where)\b[\s\S]*$/i, "")
+      .trim();
+    const val = evaluateConstantExpression(rhsClean);
+    if (
+      val !== null &&
+      Number.isFinite(val) &&
+      val > 0 &&
+      Math.abs(val - aOptSq) > 1e-2 &&
+      Math.abs(val - spec.c) < 1e-2
+    ) {
+      const msg = `Stationary point contradiction in derivation/narration: stated "${m[0].trim()}" (a² = ${val}), whereas S'(a) = 0 requires 3ka² = ${spec.c} => a² = ${Number(aOptSq.toFixed(4))} (a = ${aOptFmt}).`;
+      checks.push({
+        check: "canonical_narration_sync",
+        passed: false,
+        detail: msg,
+      });
+      failures.push(msg);
+    }
+  }
+
+  const aValMatches = Array.from(
+    combinedText.matchAll(/(?<![a-zA-Z])a\s*=\s*([^,;.\n$]+)/gi)
+  );
+  for (const m of aValMatches) {
+    const rhsClean = m[1]
+      .replace(/\b(?:or|and|so|since|gives|which|is|for|when|where|units?|sq)\b[\s\S]*$/i, "")
+      .trim();
+    const val = evaluateConstantExpression(rhsClean);
+    // Ignore symbolic/domain probes like a = 0 or a = 1 used for sign testing unless it equals sqrt(c/k)
+    const rootC = Math.sqrt(spec.c / spec.k);
+    if (
+      val !== null &&
+      Number.isFinite(val) &&
+      val > 0 &&
+      Math.abs(val - spec.aOpt) > 1e-2 &&
+      Math.abs(val - rootC) < 2e-2
+    ) {
+      const msg = `Contradictory stationary point claim "${m[0].trim()}" (a ≈ ${val.toFixed(4)} = √(${spec.c}/${spec.k})). The unique positive stationary point of S(a) is a = ${aOptFmt}.`;
+      checks.push({
+        check: "canonical_narration_sync",
+        passed: false,
+        detail: msg,
+      });
+      failures.push(msg);
+    }
+  }
+
+  // Q03: Catch wrong sign in tangent intercepts (c - k a^2 instead of c + k a^2)
+  const wrongInterceptRe = new RegExp(
+    `(?:y[-\\s]?intercept|x[-\\s]?intercept)[^\\n]{0,36}${spec.c}\\s*-\\s*${spec.k === 1 ? "" : spec.k}\\s*a\\^2`,
+    "i"
+  );
+  if (wrongInterceptRe.test(combinedText)) {
+    const msg = `Intercept sign error detected: for y = ${spec.c} - ${spec.k === 1 ? "" : spec.k}x², the tangent at (a, ${spec.c} - ${spec.k === 1 ? "" : spec.k}a²) has y-intercept (${spec.c} + ${spec.k === 1 ? "" : spec.k}a²), NOT minus.`;
+    checks.push({
+      check: "tangent_intercept_verification",
+      passed: false,
+      detail: msg,
+    });
+    failures.push(msg);
+  }
+
+  if (!claimedRaw) {
+    return {
+      status: failures.length > 0 ? "failed_validation" : "needs_review",
+      summary:
+        failures[0] ??
+        `Awaiting final answer verification (expected: ${computedAnswerStr}).`,
+      problemType: "parabola_tangent_triangle_optimization",
+      claimedAnswer: null,
+      computedAnswer: computedAnswerStr,
+      numericError: null,
+      checks,
+      warnings,
+      retried: Boolean(input.retried),
+      verifiedAt: now,
+    };
+  }
+
+  const lowClaim = claimedRaw.toLowerCase();
+  const statesUnboundedMax =
+    /\b(no\s+finite\s+max(?:imum)?|no\s+max(?:imum)?|unbounded|does\s+not\s+exist|tends\s+to\s+infinity|approaches\s+infinity|infinit(?:e|y))\b|∞/i.test(
+      lowClaim
+    );
+  const claimsFiniteMax =
+    /\bmax(?:imum)?\s*(?:area\s*)?(?:=|is|of)\s*\$?\s*\d+/i.test(claimedRaw) &&
+    !statesUnboundedMax;
+
+  if (claimsFiniteMax || (spec.asksMax && !spec.asksMin && !statesUnboundedMax)) {
+    const msg = `Invalid finite maximum claim: S(a) = (${spec.c} + ${spec.k === 1 ? "" : spec.k}a²)²/(${4 * spec.k}a) has NO finite maximum on a > 0 (S(a) -> ∞ as a -> 0+ and a -> ∞); its unique stationary point a = ${aOptFmt} is a strict MINIMUM of ${minAreaFmt}.`;
+    checks.push({
+      check: "optimization_unbounded_maximum_guard",
+      passed: false,
+      detail: msg,
+    });
+    failures.push(msg);
+  } else {
+    checks.push({
+      check: "optimization_unbounded_maximum_guard",
+      passed: true,
+      detail: "Correctly avoids claiming a false finite maximum on a > 0.",
+    });
+  }
+
+  const claimedNums = extractOptimizationAnswerNumbers(claimedRaw);
+  const mentionsMin = /\b(min(?:imum)?|least|smallest)\b/i.test(lowClaim);
+
+  // Check if any claimed minimum area matches minArea (or if only unbounded max is stated cleanly)
+  if (mentionsMin || claimedNums.length > 0) {
+    const minMatched = claimedNums.some(
+      (n) => Math.abs(n - spec.minArea) <= 1e-2 * Math.max(1, spec.minArea)
+    );
+    const aMatched = claimedNums.some(
+      (n) => Math.abs(n - spec.aOpt) <= 1e-2 * Math.max(1, spec.aOpt)
+    );
+
+    if (mentionsMin && !minMatched) {
+      const msg = `Minimum area mismatch: claimed "${claimedRaw}", but exact minimum area is ${minAreaFmt} at a = ${aOptFmt}.`;
+      checks.push({
+        check: "optimization_minimum_value_match",
+        passed: false,
+        detail: msg,
+      });
+      failures.push(msg);
+    } else if (claimedNums.length > 0 && !minMatched && !aMatched && !statesUnboundedMax) {
+      const msg = `Claimed value "${claimedRaw}" does not match verified stationary point a = ${aOptFmt} or minimum area ${minAreaFmt}.`;
+      checks.push({
+        check: "optimization_minimum_value_match",
+        passed: false,
+        detail: msg,
+      });
+      failures.push(msg);
+    } else if (minMatched) {
+      checks.push({
+        check: "optimization_minimum_value_match",
+        passed: true,
+        detail: `Verified strict minimum area = ${minAreaFmt} at a = ${aOptFmt} (S''(${aOptFmt}) > 0).`,
+      });
+    }
+  }
+
+  const passed = failures.length === 0;
+  return {
+    status: passed ? "verified" : "failed_validation",
+    summary: passed
+      ? `Independently verified parabola tangent triangle optimization: ${computedAnswerStr}.`
+      : failures[0],
+    problemType: "parabola_tangent_triangle_optimization",
+    claimedAnswer: claimedRaw,
+    computedAnswer: computedAnswerStr,
+    numericError: passed ? 0 : null,
+    checks,
+    warnings,
+    retried: Boolean(input.retried),
+    verifiedAt: now,
+  };
+}
+
 export function validateConsecutiveMathSteps(input: {
   stepMathLatex: string[];
   stepNarrations?: string[];
@@ -1890,7 +2164,6 @@ export function validateConsecutiveMathSteps(input: {
     const hasX = /(?<![a-zA-Z])x(?![a-zA-Z])/i.test(rhsClean);
     const hasY = /(?<![a-zA-Z])y(?![a-zA-Z])/i.test(rhsClean);
 
-    // Reject two-variable intermediate forms like A = 4xy or A(x) = 4xy
     if (hasX && hasY) return null;
     if (hasTheta) return "theta";
 
@@ -1929,7 +2202,6 @@ export function validateConsecutiveMathSteps(input: {
     (e) => e.kind === "second_derivative" && hasVariable(e.rhs)
   );
 
-  // Build canonical anchors for ellipse optimization in both parametric (theta) and Cartesian (x or y) forms
   const trigSamplePts = [0.22, 0.48, 0.7853981633974483, 1.05, 1.32];
   const ellipseAnchors = input.ellipseSpec
     ? (() => {
@@ -1977,7 +2249,6 @@ export function validateConsecutiveMathSteps(input: {
       })
     : [];
 
-  // Select half-width vs full-width Cartesian anchor if the derivation explicitly uses full width/height
   const activeEllipseXAnchor =
     ellipseAnchors &&
     ellipsePrimaryEqs.some(
@@ -2032,8 +2303,8 @@ export function validateConsecutiveMathSteps(input: {
 
   const usesOnlyCartesianX =
     Boolean(ellipseAnchors) &&
-    [...ellipsePrimaryEqs, ...ellipseFirstDerivEqs, ...ellipseSecondDerivEqs].length >
-      0 &&
+    [...ellipsePrimaryEqs, ...ellipseFirstDerivEqs, ...ellipseSecondDerivEqs]
+      .length > 0 &&
     [...ellipsePrimaryEqs, ...ellipseFirstDerivEqs, ...ellipseSecondDerivEqs].every(
       (e) => detectEquationVariable(e.lhs, e.rhs) === "x"
     );
@@ -2098,9 +2369,9 @@ export function validateConsecutiveMathSteps(input: {
     }
 
     for (const [sym, groupEqs] of grouped.entries()) {
-      // Pick the first compilable expression as anchor so symbolic forms like l*b*h don't poison comparisons
       const anchorIdx = groupEqs.findIndex(
-        (eq) => compileMathExpression(normalizeTrigExprForEval(eq.rhs), "x") !== null
+        (eq) =>
+          compileMathExpression(normalizeTrigExprForEval(eq.rhs), "x") !== null
       );
       if (anchorIdx === -1) continue;
 
@@ -2346,7 +2617,6 @@ function extractOptimizationAnswerNumbers(raw: string): number[] {
         " "
       );
 
-  // 1. Evaluate delimited $...$ / $$...$$ math spans directly
   for (const m of raw.matchAll(/\$\$([\s\S]+?)\$\$|\$([^$]+)\$/g)) {
     const span = stripUnits(m[1] ?? m[2] ?? "").trim();
     for (const seg of span.split(/(?:=|\bor\b|,|;)/i)) {
@@ -2358,14 +2628,12 @@ function extractOptimizationAnswerNumbers(raw: string): number[] {
     .replace(/[\u2212\u2013\u2014]/g, "-")
     .trim();
 
-  // 2. Explicit "= <expr>" or "is <expr>" clauses
   for (const m of cleaned.matchAll(
     /(?:=|is\s+|:)\s*([^,;.\n]+?)(?=(?:\b(?:or|at|when|for|with|where)\b|[,;\n]|$))/gi
   )) {
     push(evaluateConstantExpression(m[1].trim()));
   }
 
-  // 3. Token fallback: nested fractions, plain fractions, pi/sqrt terms, bare numbers
   for (const m of cleaned.matchAll(
     /(?:\\d?t?frac\{(?:[^{}]|\{[^{}]*\})+\}\{(?:[^{}]|\{[^{}]*\})+\}(?:\s*\*?\s*(?:\\pi|π|\\sqrt\{[^{}]+\}))?|-?\d+(?:\.\d+)?\s*\/\s*-?\d+(?:\.\d+)?|\d+(?:\.\d+)?\s*(?:\\pi|π|\\sqrt\{[^{}]+\})|-?\d+(?:\.\d+)?)/g
   )) {
@@ -2440,7 +2708,6 @@ function validateGeneralOptimizationConsistency(input: {
     };
   }
 
-  // Extract single-variable objective functions like V(x) = x(12 - 2x)^2, V(r) = 12\pi r - \pi r^3, A(a) = ...
   interface OptObj {
     fnSymbol: string;
     varName: string;
@@ -2536,7 +2803,6 @@ function validateGeneralOptimizationConsistency(input: {
   const objective =
     objectives.find((o) => o.isPrimarySymbol) ?? objectives[0];
 
-  // Extract explicit physical domain a < var < b or var \in (a, b) if stated
   const vEsc = objective.varName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   let domain: [number, number] | null = null;
   const ineqDomainRe = new RegExp(
@@ -2556,7 +2822,6 @@ function validateGeneralOptimizationConsistency(input: {
     }
   }
 
-  // Extract candidate critical points for objective.varName from stepMathLatex
   const candidates: number[] = [];
   const varRe = new RegExp(
     `(?:^|[\\s,;⇒→]|\\\\Rightarrow|\\\\implies)\\b${vEsc}\\s*=\\s*([^,;\\n]+)`,
@@ -2593,7 +2858,6 @@ function validateGeneralOptimizationConsistency(input: {
     };
   }
 
-  // Identify stationary points where f'(c) ≈ 0 and filter by concavity & physical domain
   interface Stationary {
     c: number;
     val: number;
@@ -2661,7 +2925,6 @@ function validateGeneralOptimizationConsistency(input: {
         : acc
   );
 
-  // Verify global extremum over explicit physical domain endpoints [lo, hi] when finite
   const checks: MathCheckItem[] = [];
   if (domain) {
     const fLo = objective.fn(domain[0]);
@@ -2693,7 +2956,6 @@ function validateGeneralOptimizationConsistency(input: {
     };
   }
 
-  // If the prompt only asked for the dimension (not the max/min value) and finalAnswer only states c, allow it
   const promptAsksOptimalValue =
     /\b(find\s+the\s+(?:max(?:imum)?|min(?:imum)?)|max(?:imum)?\s+(?:volume|area|value|profit|surface)|min(?:imum)?\s+(?:volume|area|value|cost|surface|distance)|largest\s+area|greatest\s+volume)\b/i.test(
       lowPrompt
@@ -2718,7 +2980,6 @@ function validateGeneralOptimizationConsistency(input: {
   }
 
   const expectedCandidates = [best.val];
-  // If only an auxiliary squared objective (e.g. Z(x) = [A(x)]^2) was extracted, also accept sqrt(best.val)
   if (!objective.isPrimarySymbol && best.val > 0) {
     expectedCandidates.push(Math.sqrt(best.val));
   }
@@ -2816,6 +3077,9 @@ export function validateMathSolution(
     input.problemText,
     stepLatex
   );
+  const parabolaTangentSpec = parseParabolaTangentTriangleProblem(
+    input.problemText
+  );
   const checks: MathCheckItem[] = [];
   const warnings: string[] = [];
 
@@ -2827,7 +3091,22 @@ export function validateMathSolution(
   checks.push(...stepAudit.checks);
 
   // -------------------------------------------------------------------------
-  // CASE 0: ELLIPSE INSCRIBED RECTANGLE OPTIMIZATION (EXACT ANALYTICAL CHECK)
+  // CASE 0A: PARABOLA TANGENT-TRIANGLE OPTIMIZATION (Q02 + Q03)
+  // -------------------------------------------------------------------------
+  if (parabolaTangentSpec) {
+    return validateParabolaTangentTriangle({
+      spec: parabolaTangentSpec,
+      claimedRaw,
+      stepMathLatex: stepLatex,
+      stepNarrations,
+      existingChecks: checks,
+      retried: input.retried,
+      now,
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // CASE 0B: ELLIPSE INSCRIBED RECTANGLE OPTIMIZATION (EXACT ANALYTICAL CHECK)
   // -------------------------------------------------------------------------
   if (ellipseSpec) {
     const expectedAnswerStr = `${ellipseSpec.maxArea} sq units (at θ = π/4)`;
@@ -3206,7 +3485,10 @@ export function validateMathSolution(
     if (!evalRes.converged || evalRes.value === null) {
       const claimsDivergent =
         claimedRaw !== null &&
-        /\b(diverg|does\s+not\s+exist|undefined|infinity|∞)\b/i.test(claimedRaw);
+        (/\b(?:diverg(?:es?|ent|ing|ence)?|does\s+not\s+exist|undefined|infinity)\b/i.test(
+          claimedRaw
+        ) ||
+          /∞|\\infty/.test(claimedRaw));
       return {
         status: claimsDivergent ? "verified" : "failed_validation",
         summary: claimsDivergent

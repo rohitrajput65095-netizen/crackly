@@ -20,7 +20,7 @@ export interface InteractiveLabStageProps {
   className?: string;
 }
 
-type LabKind =
+export type LabKind =
   | "charged_spheres"
   | "photoelectric"
   | "projectile"
@@ -29,7 +29,8 @@ type LabKind =
   | "ellipse_opt"
   | "parabola_rect"
   | "kinetics"
-  | "circulation"
+  | "blood_flow"
+  | "cardiac_rhythm"
   | "none";
 
 function clamp(val: number, min: number, max: number): number {
@@ -45,6 +46,12 @@ function fromPct(pct: number, min: number, max: number): number {
   return min + (clamp(pct, 0, 100) / 100) * (max - min);
 }
 
+function fmtNum(val: number, digits = 2): string {
+  if (!Number.isFinite(val)) return "0";
+  const r = Number(val.toFixed(digits));
+  return Object.is(r, -0) ? "0" : String(r);
+}
+
 function getSafeClassLevel(plan: LessonPlan): number {
   const raw = (plan as { classLevel?: unknown }).classLevel;
   if (typeof raw === "number" && Number.isFinite(raw)) {
@@ -53,7 +60,7 @@ function getSafeClassLevel(plan: LessonPlan): number {
   return 11;
 }
 
-function parseParabolaParams(text: string): { a: number; b: number } {
+export function parseParabolaParams(text: string): { a: number; b: number } {
   const m =
     /y\s*=\s*(\d+(?:\.\d+)?)\s*[-−]\s*(\d+(?:\.\d+)?)?\s*x(?:\^\{?2\}?|²)/i.exec(
       text
@@ -66,13 +73,479 @@ function parseParabolaParams(text: string): { a: number; b: number } {
   };
 }
 
-function detectLabKind(
+export interface ParsedCircuitSpec {
+  supported: boolean;
+  topology: "single" | "parallel" | "series";
+  v: number;
+  r1: number;
+  r2: number | null;
+  synced: boolean;
+}
+
+export function parseCircuitSpec(text: string): ParsedCircuitSpec {
+  // Capacitor circuits or mixed/multi-branch (>2 resistors) delegate to /api/diagram SVG
+  if (/\b(capacitor|capacitance|farad|µf|uf|μf|mf|pf)\b/i.test(text)) {
+    return {
+      supported: false,
+      topology: "single",
+      v: 12,
+      r1: 6,
+      r2: null,
+      synced: false,
+    };
+  }
+
+  const hasParallel = /\bparallel\b/i.test(text);
+  const hasSeries = /\bseries\b/i.test(text);
+  if (hasParallel && hasSeries) {
+    return {
+      supported: false,
+      topology: "parallel",
+      v: 12,
+      r1: 6,
+      r2: 3,
+      synced: false,
+    };
+  }
+
+  const resistors: number[] = [];
+  for (const m of text.matchAll(
+    /(\d+(?:\.\d+)?)\s*(kΩ|kohm|k\s*ohm|ohms?|Ω)\b/gi
+  )) {
+    const rawVal = Number(m[1]);
+    if (!Number.isFinite(rawVal) || rawVal <= 0) continue;
+    const isKilo = m[2].toLowerCase().includes("k");
+    const ohms = isKilo ? rawVal * 1000 : rawVal;
+    // Keep interactive slider scale meaningful (<= 200 Ω); larger kΩ circuits use diagram SVG
+    if (ohms > 200) {
+      return {
+        supported: false,
+        topology: hasParallel ? "parallel" : hasSeries ? "series" : "single",
+        v: 12,
+        r1: 6,
+        r2: null,
+        synced: false,
+      };
+    }
+    resistors.push(ohms);
+  }
+
+  if (resistors.length > 2) {
+    return {
+      supported: false,
+      topology: hasParallel ? "parallel" : hasSeries ? "series" : "single",
+      v: 12,
+      r1: resistors[0],
+      r2: resistors[1],
+      synced: false,
+    };
+  }
+
+  const vMatch = /(\d+(?:\.\d+)?)\s*(?:V|volts?)\b/i.exec(text);
+  const parsedV = vMatch ? Number(vMatch[1]) : null;
+  const v =
+    parsedV !== null && Number.isFinite(parsedV) && parsedV > 0
+      ? clamp(parsedV, 1, 60)
+      : 12;
+
+  if (hasParallel) {
+    if (resistors.length < 2) {
+      return {
+        supported: false,
+        topology: "parallel",
+        v,
+        r1: resistors[0] ?? 6,
+        r2: null,
+        synced: false,
+      };
+    }
+    return {
+      supported: true,
+      topology: "parallel",
+      v,
+      r1: clamp(resistors[0], 1, 50),
+      r2: clamp(resistors[1], 1, 50),
+      synced: true,
+    };
+  }
+
+  if (hasSeries) {
+    if (resistors.length < 2) {
+      return {
+        supported: false,
+        topology: "series",
+        v,
+        r1: resistors[0] ?? 6,
+        r2: null,
+        synced: false,
+      };
+    }
+    return {
+      supported: true,
+      topology: "series",
+      v,
+      r1: clamp(resistors[0], 1, 50),
+      r2: clamp(resistors[1], 1, 50),
+      synced: true,
+    };
+  }
+
+  const hasAny = resistors.length === 1 || parsedV !== null;
+  return {
+    supported: true,
+    topology: "single",
+    v,
+    r1: clamp(resistors[0] ?? 6, 1, 50),
+    r2: null,
+    synced: hasAny,
+  };
+}
+
+// =========================================================================
+// D03: SAFE DETERMINISTIC MATH EXPRESSION EVALUATOR & INTEGRAL PARSER
+// =========================================================================
+const SUB_DIGIT_MAP: Record<string, string> = {
+  "₀": "0",
+  "₁": "1",
+  "₂": "2",
+  "₃": "3",
+  "₄": "4",
+  "₅": "5",
+  "₆": "6",
+  "₇": "7",
+  "₈": "8",
+  "₉": "9",
+  "₋": "-",
+};
+
+const SUP_DIGIT_MAP: Record<string, string> = {
+  "⁰": "0",
+  "¹": "1",
+  "²": "2",
+  "³": "3",
+  "⁴": "4",
+  "⁵": "5",
+  "⁶": "6",
+  "⁷": "7",
+  "⁸": "8",
+  "⁹": "9",
+  "⁻": "-",
+};
+
+function decodeUnicodeNum(raw: string, map: Record<string, string>): number | null {
+  const s = Array.from(raw)
+    .map((ch) => map[ch] ?? ch)
+    .join("");
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+}
+
+function normalizeMathExpr(raw: string): string {
+  let s = raw
+    .replace(/\$/g, "")
+    .replace(/\\left|\\right/g, "")
+    .replace(/\\cdot|\\times/g, "*")
+    .replace(/\\pi\b|π/g, "pi")
+    .replace(/\\sin\b/g, "sin")
+    .replace(/\\cos\b/g, "cos")
+    .replace(/\\tan\b/g, "tan")
+    .replace(/\\sqrt\s*\{([^{}]+)\}/g, "sqrt($1)")
+    .replace(/\\frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}/g, "(($1)/($2))")
+    .replace(/²/g, "^2")
+    .replace(/³/g, "^3")
+    .replace(/⁴/g, "^4")
+    .replace(/[−–—]/g, "-")
+    .replace(/\{([^{}]+)\}/g, "($1)")
+    .replace(/\bt\b/g, "x")
+    .replace(/\s+/g, "");
+
+  // Insert implicit multiplication: 5x -> 5*x, 2(x+1) -> 2*(x+1), )x -> )*x, )( -> )*(
+  s = s
+    .replace(/(\d)(x|pi|e|sin|cos|tan|sqrt|abs|exp|\()/gi, "$1*$2")
+    .replace(/(x|\))(\d|x|\(|sin|cos|tan|sqrt|abs|exp)/gi, "$1*$2");
+
+  return s;
+}
+
+function compileSafeMathFn(exprRaw: string): ((x: number) => number) | null {
+  const expr = normalizeMathExpr(exprRaw);
+  if (!expr || expr.length > 80) return null;
+
+  type Token =
+    | { t: "num"; v: number }
+    | { t: "id"; v: string }
+    | { t: "op"; v: string };
+
+  const tokens: Token[] = [];
+  let i = 0;
+  while (i < expr.length) {
+    const ch = expr[i];
+    if (/[0-9.]/.test(ch)) {
+      let j = i;
+      while (j < expr.length && /[0-9.]/.test(expr[j])) j++;
+      const num = Number(expr.slice(i, j));
+      if (!Number.isFinite(num)) return null;
+      tokens.push({ t: "num", v: num });
+      i = j;
+      continue;
+    }
+    if (/[a-zA-Z]/.test(ch)) {
+      let j = i;
+      while (j < expr.length && /[a-zA-Z]/.test(expr[j])) j++;
+      tokens.push({ t: "id", v: expr.slice(i, j).toLowerCase() });
+      i = j;
+      continue;
+    }
+    if ("+-*/^()".includes(ch)) {
+      tokens.push({ t: "op", v: ch });
+      i++;
+      continue;
+    }
+    return null;
+  }
+
+  if (tokens.length === 0) return null;
+
+  const evalWithX = (xVal: number): number => {
+    let pos = 0;
+    const peek = () => tokens[pos];
+    const consume = () => tokens[pos++];
+
+    const parseAdd = (): number => {
+      let left = parseMul();
+      while (peek()?.t === "op" && (peek()?.v === "+" || peek()?.v === "-")) {
+        const op = consume().v;
+        const right = parseMul();
+        left = op === "+" ? left + right : left - right;
+      }
+      return left;
+    };
+
+    const parseMul = (): number => {
+      let left = parseUnary();
+      while (peek()?.t === "op" && (peek()?.v === "*" || peek()?.v === "/")) {
+        const op = consume().v;
+        const right = parseUnary();
+        left = op === "*" ? left * right : left / right;
+      }
+      return left;
+    };
+
+    const parseUnary = (): number => {
+      if (peek()?.t === "op" && peek()?.v === "-") {
+        consume();
+        return -parseUnary();
+      }
+      if (peek()?.t === "op" && peek()?.v === "+") {
+        consume();
+        return parseUnary();
+      }
+      return parsePow();
+    };
+
+    const parsePow = (): number => {
+      const base = parsePrimary();
+      if (peek()?.t === "op" && peek()?.v === "^") {
+        consume();
+        const exp = parseUnary();
+        return Math.pow(base, exp);
+      }
+      return base;
+    };
+
+    const parsePrimary = (): number => {
+      const tok = peek();
+      if (!tok) return NaN;
+      if (tok.t === "num") {
+        consume();
+        return tok.v;
+      }
+      if (tok.t === "id") {
+        consume();
+        if (tok.v === "x") return xVal;
+        if (tok.v === "pi") return Math.PI;
+        if (tok.v === "e") return Math.E;
+        if (peek()?.t === "op" && peek()?.v === "(") {
+          consume();
+          const arg = parseAdd();
+          if (peek()?.t === "op" && peek()?.v === ")") consume();
+          if (tok.v === "sin") return Math.sin(arg);
+          if (tok.v === "cos") return Math.cos(arg);
+          if (tok.v === "tan") return Math.tan(arg);
+          if (tok.v === "sqrt") return Math.sqrt(arg);
+          if (tok.v === "abs") return Math.abs(arg);
+          if (tok.v === "exp") return Math.exp(arg);
+          if (tok.v === "ln") return Math.log(arg);
+        }
+        return NaN;
+      }
+      if (tok.t === "op" && tok.v === "(") {
+        consume();
+        const val = parseAdd();
+        if (peek()?.t === "op" && peek()?.v === ")") consume();
+        return val;
+      }
+      return NaN;
+    };
+
+    const out = parseAdd();
+    return pos === tokens.length ? out : NaN;
+  };
+
+  // Sanity probe to confirm expression compiles and evaluates cleanly
+  const sampleOk = [0, 0.5, 1, -0.5].some((x) => Number.isFinite(evalWithX(x)));
+  return sampleOk ? evalWithX : null;
+}
+
+export interface ParsedIntegralSpec {
+  parsed: boolean;
+  exprLabel: string;
+  fn: (x: number) => number;
+  lower: number;
+  upper: number;
+}
+
+export function parseIntegralSpec(text: string): ParsedIntegralSpec {
+  const defaultSpec: ParsedIntegralSpec = {
+    parsed: false,
+    exprLabel: "x^2",
+    fn: (x: number) => x * x,
+    lower: 0,
+    upper: 1,
+  };
+
+  // 1. Parse bounds
+  let lower: number | null = null;
+  let upper: number | null = null;
+
+  const fromTo =
+    /from\s*(?:x\s*=\s*)?([-−]?\d+(?:\.\d+)?)\s*to\s*(?:x\s*=\s*)?([-−]?\d+(?:\.\d+)?)/i.exec(
+      text
+    );
+  const bracket =
+    /(?:on|over|in)?\s*\[\s*([-−]?\d+(?:\.\d+)?)\s*,\s*([-−]?\d+(?:\.\d+)?)\s*\]/.exec(
+      text
+    );
+  const latexBounds =
+    /\\int_\{?\s*([-−]?\d+(?:\.\d+)?)\s*\}?\^\{?\s*([-−]?\d+(?:\.\d+)?)\s*\}?/.exec(
+      text
+    );
+  const unicodeBounds = /∫\s*([₀-₉₋]+)\s*([⁰-⁹⁻]+)/.exec(text);
+
+  if (fromTo) {
+    lower = Number(fromTo[1].replace("−", "-"));
+    upper = Number(fromTo[2].replace("−", "-"));
+  } else if (bracket) {
+    lower = Number(bracket[1].replace("−", "-"));
+    upper = Number(bracket[2].replace("−", "-"));
+  } else if (latexBounds) {
+    lower = Number(latexBounds[1].replace("−", "-"));
+    upper = Number(latexBounds[2].replace("−", "-"));
+  } else if (unicodeBounds) {
+    lower = decodeUnicodeNum(unicodeBounds[1], SUB_DIGIT_MAP);
+    upper = decodeUnicodeNum(unicodeBounds[2], SUP_DIGIT_MAP);
+  }
+
+  // 2. Parse integrand expression
+  let rawExpr: string | null = null;
+  const intExpr =
+    /(?:\\int(?:_\{?[^}\s]+\}?)?(?:\^\{?[^}\s]+\}?)?|∫[₀-₉₋⁰-⁹⁻]*)\s*([^\n=]+?)\s*d[xt]\b/i.exec(
+      text
+    );
+  const wordExpr =
+    /\b(?:integral|integrate)\s+(?:of\s+)?([^\n,;]+?)(?:\s+(?:from|on|over|between|w\.r\.t|with\s+respect|d[xt]\b)|$)/i.exec(
+      text
+    );
+  const fxExpr =
+    /\bf\(x\)\s*=\s*([^\n,;]+?)(?:\s+(?:from|on|over|and|shade)|$)/i.exec(text);
+
+  if (intExpr) rawExpr = intExpr[1].trim();
+  else if (wordExpr) rawExpr = wordExpr[1].trim();
+  else if (fxExpr) rawExpr = fxExpr[1].trim();
+
+  if (rawExpr) {
+    rawExpr = rawExpr
+      .replace(/^\$+|\$+$/g, "")
+      .replace(/\s*d[xt]$/i, "")
+      .trim();
+  }
+
+  const compiled = rawExpr ? compileSafeMathFn(rawExpr) : null;
+  if (
+    compiled &&
+    lower !== null &&
+    upper !== null &&
+    Number.isFinite(lower) &&
+    Number.isFinite(upper) &&
+    upper > lower
+  ) {
+    return {
+      parsed: true,
+      exprLabel: rawExpr!,
+      fn: compiled,
+      lower,
+      upper,
+    };
+  }
+
+  return defaultSpec;
+}
+
+export function integrateSignedAndGeometric(
+  fn: (x: number) => number,
+  a: number,
+  b: number,
+  steps = 400
+): { signed: number; area: number } {
+  if (!Number.isFinite(a) || !Number.isFinite(b) || Math.abs(b - a) < 1e-9) {
+    return { signed: 0, area: 0 };
+  }
+  const sign = b >= a ? 1 : -1;
+  const lo = Math.min(a, b);
+  const hi = Math.max(a, b);
+  const n = steps % 2 === 0 ? steps : steps + 1;
+  const h = (hi - lo) / n;
+
+  let signed = 0;
+  let area = 0;
+  for (let i = 0; i < n; i++) {
+    const x0 = lo + i * h;
+    const x1 = lo + (i + 1) * h;
+    const xm = (x0 + x1) / 2;
+    const y0 = fn(x0);
+    const ym = fn(xm);
+    const y1 = fn(x1);
+    if (!Number.isFinite(y0) || !Number.isFinite(ym) || !Number.isFinite(y1)) {
+      continue;
+    }
+
+    // Simpson's rule for signed integral on [x0, x1]
+    signed += (h / 6) * (y0 + 4 * ym + y1);
+
+    // Split crossing subintervals linearly for accurate geometric area
+    if (y0 * y1 < 0) {
+      const root = x0 + (Math.abs(y0) / (Math.abs(y0) + Math.abs(y1))) * h;
+      area += 0.5 * Math.abs(y0) * (root - x0) + 0.5 * Math.abs(y1) * (x1 - root);
+    } else {
+      area += (h / 6) * (Math.abs(y0) + 4 * Math.abs(ym) + Math.abs(y1));
+    }
+  }
+
+  return { signed: signed * sign, area };
+}
+
+/**
+ * D04 + D09: Strict subject & concept-aware lab router.
+ * - Never matches bare ambiguous words ("sphere", "threshold", "concentration").
+ * - Separates blood circulation pathway ("blood_flow") from ECG/cardiac output ("cardiac_rhythm").
+ * - Abstains on unsupported circuit topologies so /api/diagram renders the exact schematic.
+ */
+export function detectLabKind(
   plan: LessonPlan,
   topicQuery: string,
   verificationStatus?: VerificationStatus,
   visualGate?: VisualGate | null
 ): LabKind {
-  // 1. Respect explicit upstream visual gate block
   if (visualGate && !visualGate.allowed) {
     return "none";
   }
@@ -83,7 +556,6 @@ function detectLabKind(
   const subject = (plan.subject ?? "General").trim();
   const subjectLow = subject.toLowerCase();
 
-  // 2. Run Phase 2A Problem Guard (classification + tangent singularity check)
   const guard = analyzeProblem({
     prompt: primaryPrompt,
     classLevel: getSafeClassLevel(plan),
@@ -93,29 +565,28 @@ function detectLabKind(
 
   const effectiveStatus = verificationStatus ?? guard.initialVerificationStatus;
 
-  // 3. Never render interactive optimization/area labs on unbounded or ill-posed problems
   if (effectiveStatus === "unbounded_or_ill_posed") {
     return "none";
   }
 
-  // Match only against canonical topic/title (never let stray words in stepHeading hijack lab kind)
   const topicText = `${primaryPrompt} ${plan.title ?? ""}`.toLowerCase();
 
   const isBiology = /\b(bio|biology|zoology|botany)\b/.test(subjectLow);
   const isChemistry = /\b(chem|chemistry)\b/.test(subjectLow);
-  const isMath = /\b(math|mathematics|calculus|algebra|geometry)\b/.test(
+  const isMath = /\b(math|maths|mathematics|calculus|algebra|geometry)\b/.test(
     subjectLow
   );
-  const isHumanities =
-    /\b(history|civics|geography|english|hindi|social|sst|political|economics|commerce|business)\b/.test(
+  const isPhysics = /\b(phy|physics)\b/.test(subjectLow);
+  const isHumanitiesOrEvs =
+    /\b(history|civics|geography|english|hindi|social|sst|political|economics|commerce|business|evs|environmental)\b/.test(
       subjectLow
     );
 
-  if (isHumanities) {
+  if (isHumanitiesOrEvs) {
     return "none";
   }
 
-  // 4. Math labs strictly gated through Phase 2C visualGate allowlist + parabola rectangle interactive lab
+  // 1. Senior Maths labs
   if (
     validateRequestedVisual(
       guard.problemSpec,
@@ -135,23 +606,40 @@ function detectLabKind(
       guard.problemSpec,
       "integral_area_slider",
       effectiveStatus
-    ).allowed
+    ).allowed ||
+    (isMath &&
+      /\b(integral|integrate|area\s+under|shade)\b|∫|\\int/.test(topicText) &&
+      parseIntegralSpec(primaryPrompt).parsed)
   ) {
     return "calculus";
   }
 
-  // 5. Physics labs (blocked on Biology/Chemistry/Pure Math unless topic explicitly matches)
-  if (!isBiology && !isMath) {
-    if (
-      /\b(photoelectric|photon|work\s*function|threshold\s+frequency|stopping\s+voltage|stopping\s+potential|de\s+broglie|dual\s+nature|matter\s+wave)\b/.test(
+  // 2. Physics labs (strictly require Physics context — never hijack Maths/Bio/Chem or acoustics)
+  if (!isBiology && !isMath && !isChemistry) {
+    // D04: Block acoustic "threshold of hearing" / sound intensity from photoelectric lab
+    const isSoundAcoustics =
+      /\b(hearing|sound|decibel|db|acoustic|auditory|loudness|ear)\b/.test(
         topicText
-      )
-    ) {
+      );
+    const hasPhotoelectricCue =
+      /\b(photoelectric|photon|work\s*function|stopping\s+voltage|stopping\s+potential|de\s+broglie|dual\s+nature|matter\s+wave)\b/.test(
+        topicText
+      ) ||
+      (/\bthreshold\s+frequency\b/.test(topicText) &&
+        /\b(light|metal|electron|emission|photo|quantum)\b/.test(topicText));
+
+    if (!isSoundAcoustics && hasPhotoelectricCue) {
       return "photoelectric";
     }
 
+    // D04: Never match bare "sphere" (e.g., sphere volume); require explicit electrostatic cues
+    const isGeometryMensuration =
+      /\b(volume\s+of\s+(?:a\s+)?sphere|surface\s+area\s+of\s+(?:a\s+)?sphere|hemisphere|mensuration)\b/.test(
+        topicText
+      );
     if (
-      /\b(charged\s+spheres?|coulomb'?s?\s+law|hanging\s+spheres?|electrostatic\s+force|electric\s+charge|charged\s+pendulum)\b/.test(
+      !isGeometryMensuration &&
+      /\b(charged\s+spheres?|coulomb'?s?\s+law|hanging\s+charged|electrostatic\s+force|charged\s+pendulum|two\s+point\s+charges)\b/.test(
         topicText
       )
     ) {
@@ -159,48 +647,66 @@ function detectLabKind(
     }
 
     if (
-      /\b(projectile|trajectory|max(?:imum)?\s+height|parabolic\s+motion|launch\s+angle)\b/.test(
+      /\b(projectile|trajectory|parabolic\s+motion|launch\s+angle|horizontal\s+range)\b/.test(
         topicText
       )
     ) {
       return "projectile";
     }
 
+    // D01: Circuit lab only for supported resistor topologies (1 or 2 resistors in series/parallel)
     const hasNonElectricCurrent =
       /\b(counter[\s-]?current|ocean\s+current|convection\s+current|water\s+current|air\s+current|ac\s+generator|dc\s+motor)\b/.test(
         topicText
       );
     if (
-      !isChemistry &&
       !hasNonElectricCurrent &&
-      /\b(ohm'?s?\s+law|electric\s+circuit|resistor|resistance|kirchhoff|series\s+circuit|parallel\s+circuit|potential\s+difference)\b/.test(
+      /\b(ohm'?s?\s+law|electric\s+circuit|resistors?|resistance|parallel\s+circuit|series\s+circuit|in\s+parallel|in\s+series)\b/.test(
         topicText
-      )
+      ) &&
+      /\b(ohm|Ω|resistor|volt|battery|circuit|current)\b/.test(topicText)
     ) {
-      return "circuit";
+      const cSpec = parseCircuitSpec(primaryPrompt);
+      if (cSpec.supported) {
+        return "circuit";
+      }
+      return "none";
     }
   }
 
-  // 6. Chemistry lab
-  if (
-    !isBiology &&
-    !isMath &&
-    /\b(chemical\s+kinetics|rate\s+constant|first[\s-]?order\s+reaction|half[\s-]?life|arrhenius|radioactive\s+decay)\b/.test(
-      topicText
-    )
-  ) {
-    return "kinetics";
+  // 3. Chemistry kinetics lab (D04: never match bare "concentration" like "salt concentration")
+  if (!isBiology && !isMath && !isPhysics) {
+    const isSolutionPrep =
+      /\b(salt\s+solution|molarity|molality|mass\s+percent|parts\s+per\s+million|solute|solvent|dilution)\b/.test(
+        topicText
+      );
+    if (
+      !isSolutionPrep &&
+      /\b(chemical\s+kinetics|rate\s+constant|first[\s-]?order\s+(?:reaction|kinetics)|half[\s-]?life|arrhenius|radioactive\s+decay)\b/.test(
+        topicText
+      )
+    ) {
+      return "kinetics";
+    }
   }
 
-  // 7. Biology cardiac lab (do not hijack nephron/loop of Henle or unrelated bio topics)
-  if (
-    !isMath &&
-    !isChemistry &&
-    /\b(heart\s+rate|cardiac\s+output|cardiac\s+cycle|double\s+circulation|stroke\s+volume|electrocardiogram|\becg\b)\b/.test(
-      topicText
-    )
-  ) {
-    return "circulation";
+  // 4. Biology labs (D09: separate blood-flow pathway from ECG / cardiac output)
+  if (!isMath && !isChemistry && !isPhysics) {
+    if (
+      /\b(heart\s+rate|cardiac\s+output|stroke\s+volume|electrocardiogram|\becg\b|qrs\s+complex)\b/.test(
+        topicText
+      )
+    ) {
+      return "cardiac_rhythm";
+    }
+
+    if (
+      /\b(heart\s+circulation|double\s+circulation|blood\s+circulation|pulmonary\s+circulation|systemic\s+circulation|chambers\s+of\s+(?:the\s+)?heart)\b/.test(
+        topicText
+      )
+    ) {
+      return "blood_flow";
+    }
   }
 
   return "none";
@@ -220,6 +726,7 @@ export function canRenderInteractiveLab(
 interface ParsedSeed {
   pctA: number;
   pctB: number;
+  pctC: number;
   synced: boolean;
   wavelengthNm?: number | null;
 }
@@ -299,6 +806,7 @@ function extractSeedFromQuestion(
     return {
       pctA: toPct(freq14, FREQ_MIN, FREQ_MAX),
       pctB: toPct(phiEv, PHI_MIN, PHI_MAX),
+      pctC: 50,
       synced,
       wavelengthNm: pickedNm,
     };
@@ -330,6 +838,7 @@ function extractSeedFromQuestion(
     return {
       pctA: toPct(qMicro, 0.2, 5.0),
       pctB: toPct(massG, 2, 50),
+      pctC: 50,
       synced,
     };
   }
@@ -348,7 +857,7 @@ function extractSeedFromQuestion(
       }
     }
 
-    const degMatch = /(\d+(?:\.\d+)?)\s*(?:°|deg|degree)/i.exec(fullText);
+    const degMatch = /(\d+(?:\.\d+)?)\s*(?:°|deg|degrees?)/i.exec(fullText);
     if (degMatch) {
       const val = Number(degMatch[1]);
       if (Number.isFinite(val) && val >= 5 && val <= 85) {
@@ -360,45 +869,47 @@ function extractSeedFromQuestion(
     return {
       pctA: toPct(v0, 5, 60),
       pctB: toPct(deg, 10, 80),
+      pctC: 50,
       synced,
     };
   }
 
   if (labKind === "circuit") {
-    let synced = false;
-    let v = 12;
-    let r = 6;
-
-    const vMatch = /(\d+(?:\.\d+)?)\s*(?:V|volt|volts)\b/i.exec(fullText);
-    if (vMatch) {
-      const val = Number(vMatch[1]);
-      if (Number.isFinite(val) && val > 0) {
-        v = clamp(val, 1, 30);
-        synced = true;
-      }
-    }
-
-    const rMatch = /(\d+(?:\.\d+)?)\s*(?:Ω|ohm|ohms)\b/i.exec(fullText);
-    if (rMatch) {
-      const val = Number(rMatch[1]);
-      if (Number.isFinite(val) && val > 0) {
-        r = clamp(val, 1, 30);
-        synced = true;
-      }
-    }
-
+    const spec = parseCircuitSpec(fullText);
     return {
-      pctA: toPct(v, 1, 30),
-      pctB: toPct(r, 1, 30),
-      synced,
+      pctA: toPct(spec.v, 1, 60),
+      pctB: toPct(spec.r1, 1, 50),
+      pctC: toPct(spec.r2 ?? 3, 1, 50),
+      synced: spec.synced,
+    };
+  }
+
+  if (labKind === "calculus") {
+    const spec = parseIntegralSpec(fullText);
+    const span = Math.max(2, spec.upper - spec.lower);
+    const domMin = spec.lower - span * 0.5;
+    const domMax = spec.upper + span * 0.5;
+    return {
+      pctA: toPct(spec.lower, domMin, domMax),
+      pctB: toPct(spec.upper, domMin, domMax),
+      pctC: 50,
+      synced: spec.parsed,
     };
   }
 
   if (labKind === "ellipse_opt") {
+    const hasExplicitEllipse =
+      /\\frac\s*\{\s*x\^2\s*\}\s*\{\s*(\d+(?:\.\d+)?)\s*\}\s*\+\s*\\frac\s*\{\s*y\^2\s*\}\s*\{\s*(\d+(?:\.\d+)?)\s*\}/i.test(
+        fullText
+      ) ||
+      /x\^2\s*\/\s*(\d+(?:\.\d+)?)\s*\+\s*y\^2\s*\/\s*(\d+(?:\.\d+)?)/i.test(
+        fullText
+      );
     return {
       pctA: toPct(45, 5, 85),
       pctB: 50,
-      synced: true,
+      pctC: 50,
+      synced: hasExplicitEllipse,
     };
   }
 
@@ -409,11 +920,16 @@ function extractSeedFromQuestion(
     return {
       pctA: toPct(xOpt, 0.08 * xMax, 0.95 * xMax),
       pctB: 50,
-      synced: true,
+      pctC: 50,
+      synced: /y\s*=\s*\d+/i.test(fullText),
     };
   }
 
-  return { pctA: 46, pctB: 38, synced: false };
+  if (labKind === "blood_flow") {
+    return { pctA: 0, pctB: 50, pctC: 50, synced: true };
+  }
+
+  return { pctA: 46, pctB: 38, pctC: 50, synced: false };
 }
 
 function solveEquilibriumThetaRad(
@@ -460,13 +976,20 @@ export function InteractiveLabStage({
 
   const [paramA, setParamA] = useState(seed.pctA);
   const [paramB, setParamB] = useState(seed.pctB);
+  const [paramC, setParamC] = useState(seed.pctC);
 
   useEffect(() => {
     setParamA(seed.pctA);
     setParamB(seed.pctB);
-  }, [seed.pctA, seed.pctB, stepNumber, labKind]);
+    setParamC(seed.pctC);
+  }, [seed.pctA, seed.pctB, seed.pctC, stepNumber, labKind]);
 
   const config = useMemo(() => {
+    const givenText = (plan.givenData ?? [])
+      .map((g) => `${g.symbol} = ${g.value}`)
+      .join(" ");
+    const fullText = `${topicQuery} ${givenText}`;
+
     switch (labKind) {
       case "charged_spheres": {
         const qMicro = fromPct(paramA, 0.2, 5.0);
@@ -496,6 +1019,8 @@ export function InteractiveLabStage({
           displayA: `${qMicro.toFixed(1)} μC`,
           labelB: "Mass $m$",
           displayB: `${massG.toFixed(0)} g`,
+          labelC: "",
+          displayC: "",
           readout: `$\\theta = ${thetaDeg.toFixed(1)}^{\\circ}$`,
           svg: (
             <svg
@@ -771,6 +1296,8 @@ export function InteractiveLabStage({
           displayA: `${freq14.toFixed(1)} × 10¹⁴ Hz`,
           labelB: "Work fn $\\Phi_0$",
           displayB: `${phiEv.toFixed(2)} eV`,
+          labelC: "",
+          displayC: "",
           readout: emitted
             ? `$K_{\\max} = ${kMaxEv.toFixed(2)}\\text{ eV}$`
             : "No Emission ($E < \\Phi_0$)",
@@ -881,24 +1408,35 @@ export function InteractiveLabStage({
         const rad = (deg * Math.PI) / 180;
         const range = (v0 * v0 * Math.sin(2 * rad)) / g;
         const hMax = (v0 * v0 * Math.sin(rad) ** 2) / (2 * g);
+        const timeOfFlight = (2 * v0 * Math.sin(rad)) / g;
+
+        // Uniform physical scaling so launch angle visually matches θ
+        const originX = 68;
+        const groundY = 152;
+        const scale = Math.min(
+          480 / Math.max(range, 0.5),
+          118 / Math.max(hMax, 0.5)
+        );
         const pts: string[] = [];
-        const spanX = clamp(range * 1.4, 140, 480);
-        const peakY = clamp(hMax * 1.25, 32, 128);
         for (let i = 0; i <= 44; i++) {
-          const t = i / 44;
-          const x = 76 + t * spanX;
-          const y = 152 - 4 * t * (1 - t) * peakY;
-          pts.push(`${x.toFixed(1)},${y.toFixed(1)}`);
+          const t = (i / 44) * timeOfFlight;
+          const xm = v0 * Math.cos(rad) * t;
+          const ym = Math.max(0, v0 * Math.sin(rad) * t - 0.5 * g * t * t);
+          pts.push(`${(originX + xm * scale).toFixed(1)},${(groundY - ym * scale).toFixed(1)}`);
         }
-        const midX = 76 + spanX / 2;
-        const topY = 152 - peakY;
+        const midX = originX + (range * scale) / 2;
+        const topY = groundY - hMax * scale;
+        const vecX = originX + 46 * Math.cos(rad);
+        const vecY = groundY - 46 * Math.sin(rad);
 
         return {
-          title: "Projectile Trajectory",
+          title: "Projectile Trajectory (g = 9.8 m/s², level ground)",
           labelA: "Speed $v_0$",
           displayA: `${v0.toFixed(1)} m/s`,
           labelB: "Angle $\\theta$",
           displayB: `${deg.toFixed(0)}°`,
+          labelC: "",
+          displayC: "",
           readout: `$R = ${range.toFixed(1)}\\text{ m}$`,
           svg: (
             <svg
@@ -906,16 +1444,16 @@ export function InteractiveLabStage({
               className="mx-auto h-auto max-h-[168px] w-full select-none"
             >
               <line
-                x1="60"
-                y1="152"
+                x1="56"
+                y1={groundY}
                 x2="584"
-                y2="152"
+                y2={groundY}
                 stroke="rgba(255,255,255,0.2)"
                 strokeWidth="1.15"
               />
               <line
                 x1={midX}
-                y1="152"
+                y1={groundY}
                 x2={midX}
                 y2={topY}
                 stroke="#3F3F46"
@@ -928,10 +1466,23 @@ export function InteractiveLabStage({
                 strokeWidth="2"
                 points={pts.join(" ")}
               />
-              <circle cx="76" cy="152" r="4" fill="#6EE7B7" />
+              <line
+                x1={originX}
+                y1={groundY}
+                x2={vecX}
+                y2={vecY}
+                stroke="#6EE7B7"
+                strokeWidth="2"
+              />
+              <circle cx={originX} cy={groundY} r="4" fill="#6EE7B7" />
               <circle cx={midX} cy={topY} r="3.5" fill="#F4F4F0" />
-              <text x={midX + 8} y={topY + 4} fill="#A1A1AA" fontSize="10.5">
-                Hmax = {hMax.toFixed(1)} m
+              <text
+                x={Math.min(500, midX + 8)}
+                y={Math.max(22, topY + 4)}
+                fill="#A1A1AA"
+                fontSize="10.5"
+              >
+                H = {hMax.toFixed(1)} m
               </text>
             </svg>
           ),
@@ -939,84 +1490,165 @@ export function InteractiveLabStage({
       }
 
       case "calculus": {
-        const k = fromPct(paramA, 0.4, 2.6);
-        const limitB = fromPct(paramB, 1.0, 4.5);
-        const f = (x: number) => 0.45 + 0.25 * k * x * x;
-        const area = 0.45 * limitB + (k * limitB * limitB * limitB) / 12;
+        const spec = parseIntegralSpec(fullText);
+        const span = Math.max(2, spec.upper - spec.lower);
+        const domMin = spec.lower - span * 0.5;
+        const domMax = spec.upper + span * 0.5;
 
-        const mapX = (x: number) => 84 + (x / 5) * 460;
-        const mapY = (y: number) => Math.max(20, 150 - (y / 14) * 124);
+        const rawA = fromPct(paramA, domMin, domMax);
+        const rawB = fromPct(paramB, domMin, domMax);
+        const lo = Math.min(rawA, rawB);
+        const hi = Math.max(rawA, rawB);
 
-        const curvePts: string[] = [];
-        const shadePts: string[] = [`M ${mapX(0)} 150`];
-        for (let i = 0; i <= 50; i++) {
-          const x = (i / 50) * 4.8;
-          const px = mapX(x);
-          const py = mapY(f(x));
-          curvePts.push(
-            `${i === 0 ? "M" : "L"} ${px.toFixed(1)} ${py.toFixed(1)}`
-          );
-          if (x <= limitB + 0.01) {
-            shadePts.push(`L ${px.toFixed(1)} ${py.toFixed(1)}`);
+        const { signed, area } = integrateSignedAndGeometric(spec.fn, lo, hi);
+
+        // Compute clean y-range covering y=0 and curve over [domMin, domMax]
+        let yMin = 0;
+        let yMax = 0;
+        const samples = 64;
+        const samplePoints: Array<{ x: number; y: number }> = [];
+        for (let i = 0; i <= samples; i++) {
+          const x = domMin + (i / samples) * (domMax - domMin);
+          const y = spec.fn(x);
+          if (Number.isFinite(y)) {
+            samplePoints.push({ x, y });
+            if (y < yMin) yMin = y;
+            if (y > yMax) yMax = y;
           }
         }
-        shadePts.push(`L ${mapX(limitB).toFixed(1)} 150 Z`);
+        const yPad = Math.max(0.4, (yMax - yMin) * 0.18);
+        const plotYMin = yMin - yPad;
+        const plotYMax = yMax + yPad;
+
+        const mapX = (x: number) =>
+          76 + ((x - domMin) / Math.max(0.001, domMax - domMin)) * 492;
+        const mapY = (y: number) =>
+          154 - ((y - plotYMin) / Math.max(0.001, plotYMax - plotYMin)) * 130;
+
+        const axisY = clamp(mapY(0), 24, 154);
+        const curvePath = samplePoints
+          .map(
+            (pt, idx) =>
+              `${idx === 0 ? "M" : "L"} ${mapX(pt.x).toFixed(1)} ${mapY(pt.y).toFixed(1)}`
+          )
+          .join(" ");
+
+        // Build separate positive & negative shaded paths over [lo, hi]
+        const posPolys: string[] = [];
+        const negPolys: string[] = [];
+        const shadeSteps = 48;
+        if (hi - lo > 1e-4) {
+          for (let i = 0; i < shadeSteps; i++) {
+            const x0 = lo + (i / shadeSteps) * (hi - lo);
+            const x1 = lo + ((i + 1) / shadeSteps) * (hi - lo);
+            const y0 = spec.fn(x0);
+            const y1 = spec.fn(x1);
+            if (!Number.isFinite(y0) || !Number.isFinite(y1)) continue;
+            const px0 = mapX(x0).toFixed(1);
+            const px1 = mapX(x1).toFixed(1);
+            const py0 = mapY(y0).toFixed(1);
+            const py1 = mapY(y1).toFixed(1);
+            const ay = axisY.toFixed(1);
+            const poly = `M ${px0} ${ay} L ${px0} ${py0} L ${px1} ${py1} L ${px1} ${ay} Z`;
+            if ((y0 + y1) / 2 >= 0) posPolys.push(poly);
+            else negPolys.push(poly);
+          }
+        }
+
+        const isSignedDifferent = Math.abs(signed - area) > 1e-3;
+        const readoutStr = isSignedDifferent
+          ? `$\\int = ${fmtNum(signed, 3)},\; \\text{Area} = ${fmtNum(area, 3)}$`
+          : `$\\int_{${fmtNum(lo, 2)}}^{${fmtNum(hi, 2)}} = ${fmtNum(signed, 3)}$`;
 
         return {
-          title: "Definite Integral Area",
-          labelA: "Curvature $k$",
-          displayA: k.toFixed(2),
-          labelB: "Upper limit $b$",
-          displayB: limitB.toFixed(2),
-          readout: `$\\text{Area} = ${area.toFixed(2)}$`,
+          title: spec.parsed
+            ? `Definite Integral: f(x) = ${spec.exprLabel}`
+            : `Integral Demo (f(x) = ${spec.exprLabel} — Not synced to prompt)`,
+          labelA: "Lower $a$",
+          displayA: fmtNum(lo, 2),
+          labelB: "Upper $b$",
+          displayB: fmtNum(hi, 2),
+          labelC: "",
+          displayC: "",
+          readout: readoutStr,
           svg: (
             <svg
-              viewBox="0 0 640 176"
-              className="mx-auto h-auto max-h-[168px] w-full select-none"
+              viewBox="0 0 640 180"
+              className="mx-auto h-auto max-h-[172px] w-full select-none"
             >
+              {/* x-axis at y=0 */}
               <line
-                x1="84"
-                y1="150"
-                x2="564"
-                y2="150"
-                stroke="rgba(255,255,255,0.22)"
-                strokeWidth="1.15"
-              />
-              <line
-                x1="84"
-                y1="20"
-                x2="84"
-                y2="150"
-                stroke="rgba(255,255,255,0.22)"
-                strokeWidth="1.15"
-              />
-              <path
-                d={shadePts.join(" ")}
-                fill="rgba(129, 140, 248, 0.18)"
-              />
-              <path
-                d={curvePts.join(" ")}
-                fill="none"
-                stroke="#818CF8"
-                strokeWidth="2"
-              />
-              <line
-                x1={mapX(limitB)}
-                y1="150"
-                x2={mapX(limitB)}
-                y2={mapY(f(limitB))}
-                stroke="#6EE7B7"
-                strokeDasharray="4 3"
+                x1="70"
+                y1={axisY}
+                x2="574"
+                y2={axisY}
+                stroke="rgba(255,255,255,0.28)"
                 strokeWidth="1.2"
               />
+              {/* y-axis if 0 is in domain */}
+              {domMin <= 0 && domMax >= 0 && (
+                <line
+                  x1={mapX(0)}
+                  y1="20"
+                  x2={mapX(0)}
+                  y2="160"
+                  stroke="rgba(255,255,255,0.2)"
+                  strokeWidth="1.1"
+                />
+              )}
+
+              {/* Positive shading (indigo) and Negative shading (rose) */}
+              {posPolys.map((d, idx) => (
+                <path key={`p-${idx}`} d={d} fill="rgba(129, 140, 248, 0.28)" />
+              ))}
+              {negPolys.map((d, idx) => (
+                <path key={`n-${idx}`} d={d} fill="rgba(251, 113, 133, 0.28)" />
+              ))}
+
+              {/* Function curve */}
+              <path
+                d={curvePath}
+                fill="none"
+                stroke="#818CF8"
+                strokeWidth="2.2"
+              />
+
+              {/* Bounds a and b */}
+              <line
+                x1={mapX(lo)}
+                y1={axisY}
+                x2={mapX(lo)}
+                y2={mapY(spec.fn(lo))}
+                stroke="#6EE7B7"
+                strokeDasharray="4 3"
+                strokeWidth="1.3"
+              />
+              <line
+                x1={mapX(hi)}
+                y1={axisY}
+                x2={mapX(hi)}
+                y2={mapY(spec.fn(hi))}
+                stroke="#6EE7B7"
+                strokeDasharray="4 3"
+                strokeWidth="1.3"
+              />
               <text
-                x={mapX(limitB)}
-                y="166"
+                x={mapX(lo)}
+                y="172"
                 textAnchor="middle"
                 fill="#6EE7B7"
                 fontSize="10.5"
               >
-                b = {limitB.toFixed(1)}
+                a = {fmtNum(lo, 2)}
+              </text>
+              <text
+                x={mapX(hi)}
+                y="172"
+                textAnchor="middle"
+                fill="#6EE7B7"
+                fontSize="10.5"
+              >
+                b = {fmtNum(hi, 2)}
               </text>
             </svg>
           ),
@@ -1046,6 +1678,8 @@ export function InteractiveLabStage({
           displayA: `${k.toFixed(2)} s⁻¹`,
           labelB: "Time $t$",
           displayB: `${t.toFixed(1)} s`,
+          labelC: "",
+          displayC: "",
           readout: `$[R] = ${remPct.toFixed(1)}\\%$`,
           svg: (
             <svg
@@ -1109,7 +1743,249 @@ export function InteractiveLabStage({
         };
       }
 
-      case "circulation": {
+      case "blood_flow": {
+        // D09: Dedicated Double Circulation Pathway (Chambers, Lungs, Body)
+        const stageIdx = Math.min(3, Math.floor((paramA / 100) * 4));
+        const stageNames = [
+          "1. Body → Right Atrium → Right Ventricle (Deoxygenated)",
+          "2. Right Ventricle → Pulmonary Artery → Lungs (Oxygenation)",
+          "3. Lungs → Pulmonary Vein → Left Atrium → Left Ventricle",
+          "4. Left Ventricle → Aorta → Body Tissues (Oxygenated)",
+        ];
+        const isPulmonary = stageIdx === 1 || stageIdx === 2;
+
+        return {
+          title: "Human Double Circulation Pathway",
+          labelA: "Flow Stage",
+          displayA: `Step ${stageIdx + 1} / 4`,
+          labelB: "",
+          displayB: "",
+          labelC: "",
+          displayC: "",
+          readout: isPulmonary ? "Pulmonary Circuit" : "Systemic Circuit",
+          svg: (
+            <svg
+              viewBox="0 0 640 186"
+              className="mx-auto h-auto max-h-[176px] w-full select-none"
+            >
+              <defs>
+                <marker
+                  id="arr-deoxy"
+                  viewBox="0 0 10 10"
+                  refX="8"
+                  refY="5"
+                  markerWidth="6"
+                  markerHeight="6"
+                  orient="auto"
+                >
+                  <path d="M 1 2 L 9 5 L 1 8 z" fill="#818CF8" />
+                </marker>
+                <marker
+                  id="arr-oxy"
+                  viewBox="0 0 10 10"
+                  refX="8"
+                  refY="5"
+                  markerWidth="6"
+                  markerHeight="6"
+                  orient="auto"
+                >
+                  <path d="M 1 2 L 9 5 L 1 8 z" fill="#FB7185" />
+                </marker>
+              </defs>
+
+              {/* Lungs (Top) */}
+              <rect
+                x="245"
+                y="10"
+                width="150"
+                height="32"
+                rx="10"
+                fill="rgba(110, 231, 183, 0.14)"
+                stroke="#6EE7B7"
+                strokeWidth={stageIdx === 1 || stageIdx === 2 ? "2.2" : "1.2"}
+              />
+              <text
+                x="320"
+                y="30"
+                textAnchor="middle"
+                fill="#6EE7B7"
+                fontSize="11.5"
+                fontWeight="700"
+              >
+                Lungs (O₂ Exchange)
+              </text>
+
+              {/* Heart 4-chamber schematic (Center) */}
+              <rect
+                x="220"
+                y="62"
+                width="96"
+                height="32"
+                rx="6"
+                fill="rgba(129, 140, 248, 0.16)"
+                stroke="#818CF8"
+                strokeWidth={stageIdx === 0 ? "2.2" : "1.2"}
+              />
+              <text
+                x="268"
+                y="82"
+                textAnchor="middle"
+                fill="#C7D2FE"
+                fontSize="10.5"
+                fontWeight="700"
+              >
+                Right Atrium
+              </text>
+
+              <rect
+                x="220"
+                y="98"
+                width="96"
+                height="32"
+                rx="6"
+                fill="rgba(129, 140, 248, 0.22)"
+                stroke="#818CF8"
+                strokeWidth={stageIdx === 1 ? "2.2" : "1.2"}
+              />
+              <text
+                x="268"
+                y="118"
+                textAnchor="middle"
+                fill="#C7D2FE"
+                fontSize="10.5"
+                fontWeight="700"
+              >
+                Right Ventricle
+              </text>
+
+              <rect
+                x="324"
+                y="62"
+                width="96"
+                height="32"
+                rx="6"
+                fill="rgba(251, 113, 133, 0.16)"
+                stroke="#FB7185"
+                strokeWidth={stageIdx === 2 ? "2.2" : "1.2"}
+              />
+              <text
+                x="372"
+                y="82"
+                textAnchor="middle"
+                fill="#FECDD3"
+                fontSize="10.5"
+                fontWeight="700"
+              >
+                Left Atrium
+              </text>
+
+              <rect
+                x="324"
+                y="98"
+                width="96"
+                height="32"
+                rx="6"
+                fill="rgba(251, 113, 133, 0.22)"
+                stroke="#FB7185"
+                strokeWidth={stageIdx === 3 ? "2.2" : "1.2"}
+              />
+              <text
+                x="372"
+                y="118"
+                textAnchor="middle"
+                fill="#FECDD3"
+                fontSize="10.5"
+                fontWeight="700"
+              >
+                Left Ventricle
+              </text>
+
+              {/* Body Tissues (Bottom) */}
+              <rect
+                x="245"
+                y="148"
+                width="150"
+                height="30"
+                rx="10"
+                fill="rgba(244, 244, 240, 0.08)"
+                stroke="#A1A1AA"
+                strokeWidth={stageIdx === 0 || stageIdx === 3 ? "2" : "1.2"}
+              />
+              <text
+                x="320"
+                y="167"
+                textAnchor="middle"
+                fill="#F4F4F0"
+                fontSize="11.5"
+                fontWeight="700"
+              >
+                Body Tissues
+              </text>
+
+              {/* Directed vessels */}
+              {/* Body -> RA (Vena Cava) */}
+              <path
+                d="M 245 163 L 130 163 L 130 78 L 216 78"
+                fill="none"
+                stroke="#818CF8"
+                strokeWidth={stageIdx === 0 ? "2.6" : "1.5"}
+                markerEnd="url(#arr-deoxy)"
+              />
+              <text x="122" y="124" textAnchor="end" fill="#818CF8" fontSize="10">
+                Vena Cava (Deoxy)
+              </text>
+
+              {/* RV -> Lungs (Pulmonary Artery) */}
+              <path
+                d="M 220 114 L 176 114 L 176 26 L 241 26"
+                fill="none"
+                stroke="#818CF8"
+                strokeWidth={stageIdx === 1 ? "2.6" : "1.5"}
+                markerEnd="url(#arr-deoxy)"
+              />
+              <text x="170" y="50" textAnchor="end" fill="#C7D2FE" fontSize="10">
+                Pulmonary Artery
+              </text>
+
+              {/* Lungs -> LA (Pulmonary Vein) */}
+              <path
+                d="M 395 26 L 464 26 L 464 78 L 424 78"
+                fill="none"
+                stroke="#FB7185"
+                strokeWidth={stageIdx === 2 ? "2.6" : "1.5"}
+                markerEnd="url(#arr-oxy)"
+              />
+              <text x="472" y="50" fill="#FECDD3" fontSize="10">
+                Pulmonary Vein
+              </text>
+
+              {/* LV -> Body (Aorta) */}
+              <path
+                d="M 420 114 L 510 114 L 510 163 L 399 163"
+                fill="none"
+                stroke="#FB7185"
+                strokeWidth={stageIdx === 3 ? "2.6" : "1.5"}
+                markerEnd="url(#arr-oxy)"
+              />
+              <text x="518" y="142" fill="#FB7185" fontSize="10">
+                Aorta (Oxy)
+              </text>
+
+              <text
+                x="320"
+                y="184"
+                textAnchor="middle"
+                fill="#A1A1AA"
+                fontSize="9.5"
+              >
+                {stageNames[stageIdx]}
+              </text>
+            </svg>
+          ),
+        };
+      }
+
+      case "cardiac_rhythm": {
         const hr = fromPct(paramA, 55, 130);
         const sv = fromPct(paramB, 50, 95);
         const co = (hr * sv) / 1000;
@@ -1133,11 +2009,13 @@ export function InteractiveLabStage({
         }
 
         return {
-          title: "Cardiac Output Rhythm",
+          title: "Cardiac Output & ECG Rhythm",
           labelA: "Heart Rate",
           displayA: `${hr.toFixed(0)} bpm`,
           labelB: "Stroke Vol.",
           displayB: `${sv.toFixed(0)} mL`,
+          labelC: "",
+          displayC: "",
           readout: `$CO = ${co.toFixed(2)}\\text{ L/min}$`,
           svg: (
             <svg
@@ -1164,17 +2042,245 @@ export function InteractiveLabStage({
       }
 
       case "circuit": {
-        const v = fromPct(paramA, 1, 30);
-        const r = fromPct(paramB, 1, 30);
-        const iVal = v / r;
+        // D01: Explicit Parallel, Series, and Single-Resistor Topologies
+        const spec = parseCircuitSpec(fullText);
+        const v = fromPct(paramA, 1, 60);
+        const r1 = fromPct(paramB, 1, 50);
+        const r2 = fromPct(paramC, 1, 50);
 
+        if (spec.topology === "parallel") {
+          const req = (r1 * r2) / (r1 + r2);
+          const i1 = v / r1;
+          const i2 = v / r2;
+          const iTot = i1 + i2;
+
+          return {
+            title: "Parallel Resistors Circuit",
+            labelA: "Voltage $V$",
+            displayA: `${fmtNum(v, 1)} V`,
+            labelB: "Branch $R_1$",
+            displayB: `${fmtNum(r1, 1)} Ω`,
+            labelC: "Branch $R_2$",
+            displayC: `${fmtNum(r2, 1)} Ω`,
+            readout: `$R_{eq} = ${fmtNum(req, 2)}\\,\\Omega,\\; I = ${fmtNum(iTot, 2)}\\text{ A}$`,
+            svg: (
+              <svg
+                viewBox="0 0 640 182"
+                className="mx-auto h-auto max-h-[172px] w-full select-none"
+              >
+                <defs>
+                  <marker
+                    id="arr-ckt-par"
+                    viewBox="0 0 10 10"
+                    refX="8"
+                    refY="5"
+                    markerWidth="6"
+                    markerHeight="6"
+                    orient="auto"
+                  >
+                    <path d="M 1 2 L 9 5 L 1 8 z" fill="#6EE7B7" />
+                  </marker>
+                </defs>
+
+                {/* Supply loop & parallel rails */}
+                <path
+                  d="M 110 42 L 195 42 L 195 122 M 485 42 L 485 154 L 110 154 L 110 110 M 110 86 L 110 42"
+                  fill="none"
+                  stroke="#E4E4E7"
+                  strokeWidth="1.4"
+                />
+                {/* Top branch (R1) */}
+                <path
+                  d="M 195 42 L 290 42 L 298 32 L 310 52 L 322 32 L 334 52 L 346 32 L 358 52 L 366 42 L 485 42"
+                  fill="none"
+                  stroke="#E4E4E7"
+                  strokeWidth="1.4"
+                />
+                {/* Bottom branch (R2) */}
+                <path
+                  d="M 195 122 L 290 122 L 298 112 L 310 132 L 322 112 L 334 132 L 346 112 L 358 132 L 366 122 L 485 122"
+                  fill="none"
+                  stroke="#E4E4E7"
+                  strokeWidth="1.4"
+                />
+
+                {/* Junction nodes */}
+                <circle cx="195" cy="42" r="3.5" fill="#F4F4F0" />
+                <circle cx="195" cy="122" r="3.5" fill="#F4F4F0" />
+                <circle cx="485" cy="42" r="3.5" fill="#F4F4F0" />
+                <circle cx="485" cy="122" r="3.5" fill="#F4F4F0" />
+
+                {/* Battery */}
+                <line
+                  x1="92"
+                  y1="86"
+                  x2="128"
+                  y2="86"
+                  stroke="#818CF8"
+                  strokeWidth="2.4"
+                />
+                <line
+                  x1="100"
+                  y1="110"
+                  x2="120"
+                  y2="110"
+                  stroke="#818CF8"
+                  strokeWidth="1.6"
+                />
+                <text x="82" y="102" textAnchor="end" fill="#818CF8" fontSize="11.5">
+                  {fmtNum(v, 1)} V
+                </text>
+
+                {/* Total current arrow */}
+                <line
+                  x1="128"
+                  y1="42"
+                  x2="174"
+                  y2="42"
+                  stroke="#6EE7B7"
+                  strokeWidth="1.8"
+                  markerEnd="url(#arr-ckt-par)"
+                />
+                <text x="150" y="32" textAnchor="middle" fill="#6EE7B7" fontSize="10.5">
+                  I = {fmtNum(iTot, 2)} A
+                </text>
+
+                {/* Branch current arrows & labels */}
+                <line
+                  x1="215"
+                  y1="42"
+                  x2="262"
+                  y2="42"
+                  stroke="#6EE7B7"
+                  strokeWidth="1.6"
+                  markerEnd="url(#arr-ckt-par)"
+                />
+                <line
+                  x1="215"
+                  y1="122"
+                  x2="262"
+                  y2="122"
+                  stroke="#6EE7B7"
+                  strokeWidth="1.6"
+                  markerEnd="url(#arr-ckt-par)"
+                />
+
+                <text x="328" y="23" textAnchor="middle" fill="#F4F4F0" fontSize="11">
+                  R₁ = {fmtNum(r1, 1)} Ω
+                </text>
+                <text x="425" y="34" textAnchor="middle" fill="#6EE7B7" fontSize="10.5">
+                  I₁ = {fmtNum(i1, 2)} A
+                </text>
+
+                <text x="328" y="103" textAnchor="middle" fill="#F4F4F0" fontSize="11">
+                  R₂ = {fmtNum(r2, 1)} Ω
+                </text>
+                <text x="425" y="114" textAnchor="middle" fill="#6EE7B7" fontSize="10.5">
+                  I₂ = {fmtNum(i2, 2)} A
+                </text>
+              </svg>
+            ),
+          };
+        }
+
+        if (spec.topology === "series") {
+          const req = r1 + r2;
+          const iTot = v / req;
+          const v1 = iTot * r1;
+          const v2 = iTot * r2;
+
+          return {
+            title: "Series Resistors Circuit",
+            labelA: "Voltage $V$",
+            displayA: `${fmtNum(v, 1)} V`,
+            labelB: "Resistor $R_1$",
+            displayB: `${fmtNum(r1, 1)} Ω`,
+            labelC: "Resistor $R_2$",
+            displayC: `${fmtNum(r2, 1)} Ω`,
+            readout: `$R_{eq} = ${fmtNum(req, 1)}\\,\\Omega,\\; I = ${fmtNum(iTot, 2)}\\text{ A}$`,
+            svg: (
+              <svg
+                viewBox="0 0 640 176"
+                className="mx-auto h-auto max-h-[166px] w-full select-none"
+              >
+                <defs>
+                  <marker
+                    id="arr-ckt-ser"
+                    viewBox="0 0 10 10"
+                    refX="8"
+                    refY="5"
+                    markerWidth="6"
+                    markerHeight="6"
+                    orient="auto"
+                  >
+                    <path d="M 1 2 L 9 5 L 1 8 z" fill="#6EE7B7" />
+                  </marker>
+                </defs>
+
+                <path
+                  d="M 120 48 L 210 48 L 218 37 L 230 59 L 242 37 L 254 59 L 266 37 L 278 59 L 286 48 L 360 48 L 368 37 L 380 59 L 392 37 L 404 59 L 416 37 L 428 59 L 436 48 L 520 48 L 520 140 L 120 140 L 120 106 M 120 84 L 120 48"
+                  fill="none"
+                  stroke="#E4E4E7"
+                  strokeWidth="1.4"
+                />
+                <line
+                  x1="102"
+                  y1="84"
+                  x2="138"
+                  y2="84"
+                  stroke="#818CF8"
+                  strokeWidth="2.4"
+                />
+                <line
+                  x1="110"
+                  y1="106"
+                  x2="130"
+                  y2="106"
+                  stroke="#818CF8"
+                  strokeWidth="1.6"
+                />
+                <line
+                  x1="142"
+                  y1="48"
+                  x2="188"
+                  y2="48"
+                  stroke="#6EE7B7"
+                  strokeWidth="1.8"
+                  markerEnd="url(#arr-ckt-ser)"
+                />
+                <text x="92" y="99" textAnchor="end" fill="#818CF8" fontSize="11.5">
+                  {fmtNum(v, 1)} V
+                </text>
+                <text x="165" y="38" textAnchor="middle" fill="#6EE7B7" fontSize="10.5">
+                  I = {fmtNum(iTot, 2)} A
+                </text>
+                <text x="248" y="28" textAnchor="middle" fill="#F4F4F0" fontSize="11">
+                  R₁ = {fmtNum(r1, 1)} Ω
+                </text>
+                <text x="248" y="76" textAnchor="middle" fill="#A1A1AA" fontSize="10">
+                  V₁ = {fmtNum(v1, 1)} V
+                </text>
+                <text x="398" y="28" textAnchor="middle" fill="#F4F4F0" fontSize="11">
+                  R₂ = {fmtNum(r2, 1)} Ω
+                </text>
+                <text x="398" y="76" textAnchor="middle" fill="#A1A1AA" fontSize="10">
+                  V₂ = {fmtNum(v2, 1)} V
+                </text>
+              </svg>
+            ),
+          };
+        }
+
+        const iVal = v / r1;
         return {
-          title: "Ohm's Law Circuit",
+          title: "Ohm's Law Circuit (Single Resistor)",
           labelA: "Voltage $V$",
-          displayA: `${v.toFixed(1)} V`,
+          displayA: `${fmtNum(v, 1)} V`,
           labelB: "Resistance $R$",
-          displayB: `${r.toFixed(1)} Ω`,
-          readout: `$I = ${iVal.toFixed(2)}\\text{ A}$`,
+          displayB: `${fmtNum(r1, 1)} Ω`,
+          labelC: "",
+          displayC: "",
+          readout: `$I = ${fmtNum(iVal, 2)}\\text{ A}$`,
           svg: (
             <svg
               viewBox="0 0 640 172"
@@ -1233,7 +2339,7 @@ export function InteractiveLabStage({
                 fill="#818CF8"
                 fontSize="11.5"
               >
-                {v.toFixed(1)} V
+                {fmtNum(v, 1)} V
               </text>
               <text
                 x="315"
@@ -1242,7 +2348,7 @@ export function InteractiveLabStage({
                 fill="#A1A1AA"
                 fontSize="11.5"
               >
-                R = {r.toFixed(1)} Ω
+                R = {fmtNum(r1, 1)} Ω
               </text>
               <text
                 x="418"
@@ -1251,7 +2357,7 @@ export function InteractiveLabStage({
                 fill="#6EE7B7"
                 fontSize="11.5"
               >
-                I = {iVal.toFixed(2)} A
+                I = {fmtNum(iVal, 2)} A
               </text>
             </svg>
           ),
@@ -1263,10 +2369,10 @@ export function InteractiveLabStage({
         let b = 4;
         const std =
           /\\frac\s*\{\s*x\^2\s*\}\s*\{\s*(\d+(?:\.\d+)?)\s*\}\s*\+\s*\\frac\s*\{\s*y\^2\s*\}\s*\{\s*(\d+(?:\.\d+)?)\s*\}/i.exec(
-            topicQuery
+            fullText
           ) ||
           /x\^2\s*\/\s*(\d+(?:\.\d+)?)\s*\+\s*y\^2\s*\/\s*(\d+(?:\.\d+)?)/i.exec(
-            topicQuery
+            fullText
           );
         if (std) {
           const a2 = Number(std[1]);
@@ -1287,11 +2393,15 @@ export function InteractiveLabStage({
         const halfW = rx * Math.cos(rad);
         const halfH = ry * Math.sin(rad);
         return {
-          title: "Inscribed Rectangle in Ellipse",
+          title: seed.synced
+            ? `Inscribed Rectangle in Ellipse (a=${fmtNum(a, 1)}, b=${fmtNum(b, 1)})`
+            : "Inscribed Rectangle in Ellipse (Demo: a=5, b=4)",
           labelA: "Angle $\\theta$",
           displayA: deg.toFixed(0) + "°",
           labelB: "",
           displayB: "",
+          labelC: "",
+          displayC: "",
           readout:
             "$A = " +
             area.toFixed(2) +
@@ -1344,7 +2454,7 @@ export function InteractiveLabStage({
                 fill="#D4D4D8"
                 fontSize="11"
               >
-                ({a.toFixed(0)} cos θ, {b.toFixed(0)} sin θ)
+                ({fmtNum(a, 1)} cos θ, {fmtNum(b, 1)} sin θ)
               </text>
             </svg>
           ),
@@ -1352,10 +2462,7 @@ export function InteractiveLabStage({
       }
 
       case "parabola_rect": {
-        const givenText = (plan.givenData ?? [])
-          .map((g) => `${g.symbol} = ${g.value}`)
-          .join(" ");
-        const { a, b } = parseParabolaParams(`${topicQuery} ${givenText}`);
+        const { a, b } = parseParabolaParams(fullText);
         const xMax = Math.sqrt(a / b);
         const xOpt = Math.sqrt(a / (3 * b));
         const x = fromPct(paramA, 0.08 * xMax, 0.95 * xMax);
@@ -1381,13 +2488,12 @@ export function InteractiveLabStage({
         const halfW = tCur * halfSpanPx;
         const rectH = clamp((y / a) * heightPx, 6, heightPx);
 
-        const aStr = Number.isInteger(a) ? String(a) : a.toFixed(1);
-        const bPrefix =
-          b === 1 ? "" : Number.isInteger(b) ? String(b) : b.toFixed(1);
+        const aStr = fmtNum(a, 1);
+        const bPrefix = b === 1 ? "" : fmtNum(b, 1);
         const eqLabel = `y = ${aStr} - ${bPrefix}x²`;
         const rootLabel = Number.isInteger(xMax)
           ? String(xMax)
-          : `√${Number.isInteger(a / b) ? a / b : (a / b).toFixed(1)}`;
+          : `√${fmtNum(a / b, 1)}`;
 
         return {
           title: `Inscribed Rectangle under Parabola (${eqLabel})`,
@@ -1395,6 +2501,8 @@ export function InteractiveLabStage({
           displayA: `${x.toFixed(2)} (w=${(2 * x).toFixed(1)})`,
           labelB: "",
           displayB: "",
+          labelC: "",
+          displayC: "",
           readout: `$A = ${area.toFixed(2)}$ (max $${maxArea.toFixed(2)}$)`,
           svg: (
             <svg
@@ -1445,12 +2553,7 @@ export function InteractiveLabStage({
               <circle cx={cx + halfW} cy={axisY - rectH} r="4.5" fill="#6EE7B7" />
               <circle cx={cx - halfW} cy={axisY - rectH} r="3.5" fill="#6EE7B7" />
 
-              <text
-                x={cx + 8}
-                y={topY + 4}
-                fill="#C7D2FE"
-                fontSize="10.5"
-              >
+              <text x={cx + 8} y={topY + 4} fill="#C7D2FE" fontSize="10.5">
                 (0, {aStr})
               </text>
               <text
@@ -1497,7 +2600,7 @@ export function InteractiveLabStage({
       default:
         return null;
     }
-  }, [labKind, paramA, paramB, topicQuery, plan.givenData]);
+  }, [labKind, paramA, paramB, paramC, topicQuery, plan.givenData, seed.synced]);
 
   if (labKind === "none" || !config) return null;
 
@@ -1506,9 +2609,13 @@ export function InteractiveLabStage({
       <div className="mb-1 flex items-center justify-between gap-2 text-[11px] text-[#71717A]">
         <div className="flex items-center gap-2">
           <span>{config.title}</span>
-          {seed.synced && (
+          {seed.synced ? (
             <span className="rounded-full bg-[#6EE7B7]/10 px-2 py-0.5 text-[10px] text-[#6EE7B7]">
               Synced
+            </span>
+          ) : (
+            <span className="rounded-full bg-amber-400/10 px-2 py-0.5 text-[10px] text-amber-300">
+              Demo
             </span>
           )}
           {diagramFocus && (
@@ -1520,6 +2627,7 @@ export function InteractiveLabStage({
           onClick={() => {
             setParamA(seed.pctA);
             setParamB(seed.pctB);
+            setParamC(seed.pctC);
           }}
           className="inline-flex items-center gap-1 text-[#71717A] transition hover:text-[#F4F4F0]"
           title="Reset to question values"
@@ -1565,6 +2673,25 @@ export function InteractiveLabStage({
               />
               <span className="text-right font-mono text-[11px] text-[#D4D4D8]">
                 {config.displayB}
+              </span>
+            </label>
+          )}
+
+          {config.labelC && (
+            <label className="grid grid-cols-[88px_1fr_92px] items-center gap-3 text-xs">
+              <span className="text-[#8A8A93]">
+                <MathText text={config.labelC} />
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={paramC}
+                onChange={(e) => setParamC(Number(e.target.value))}
+                className="crackly-hairline-slider w-full"
+              />
+              <span className="text-right font-mono text-[11px] text-[#D4D4D8]">
+                {config.displayC}
               </span>
             </label>
           )}

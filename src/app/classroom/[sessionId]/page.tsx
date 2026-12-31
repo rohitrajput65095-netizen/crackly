@@ -414,6 +414,74 @@ function subjectsMatch(
   return na === nb;
 }
 
+/**
+ * Q06: Resolve explicit class intent from the user prompt before falling back to store/10.
+ * Handles "Class 12 Physics: ...", "Grade 9 Maths", "Std 11", "12th Physics", "कक्षा 12", etc.
+ */
+function extractExplicitClassFromPrompt(raw: string): number | null {
+  const text = raw.trim();
+  if (!text) return null;
+
+  const patterns = [
+    /\b(?:class|grade|std\.?|standard|kaksha)\s*[-:]?\s*(1[0-2]|[1-9])(?:st|nd|rd|th)?\b/i,
+    /कक्षा\s*[-:]?\s*(1[0-2]|[1-9])\b/i,
+    /\b(1[0-2]|[1-9])(?:st|nd|rd|th)\s+(?:class|grade|std\.?|board|cbse|ncert|physics|chemistry|biology|maths?|mathematics|science|economics|accountancy|history|geography|english|hindi|evs)\b/i,
+  ];
+
+  for (const re of patterns) {
+    const m = re.exec(text);
+    if (m) {
+      const parsed = Number(m[1]);
+      if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 12) {
+        return parsed;
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Q06: Resolve explicit subject prefix or class+subject declaration (e.g., "Class 12 Physics: ...").
+ */
+function extractExplicitSubjectFromPrompt(raw: string): string | null {
+  const text = raw.trim();
+  if (!text) return null;
+
+  const subjectAliases: Array<[RegExp, string]> = [
+    [/\bphysics\b/i, "Physics"],
+    [/\bchemistry\b/i, "Chemistry"],
+    [/\b(?:biology|zoology|botany)\b/i, "Biology"],
+    [/\b(?:mathematics|maths|math)\b/i, "Mathematics"],
+    [/\b(?:computer\s+science|cs|python|informatics)\b/i, "Computer Science"],
+    [/\b(?:economics|eco)\b/i, "Economics"],
+    [/\b(?:accountancy|accounts)\b/i, "Accountancy"],
+    [/\bbusiness\s+studies\b/i, "Business Studies"],
+    [/\bgeography\b/i, "Geography"],
+    [/\bhistory\b/i, "History"],
+    [/\b(?:civics|political\s+science)\b/i, "Political Science"],
+    [/\b(?:evs|environmental\s+studies)\b/i, "EVS"],
+    [/\bscience\b/i, "Science"],
+    [/\benglish\b/i, "English"],
+    [/\bhindi\b/i, "Hindi"],
+  ];
+
+  // Check leading header / class+subject phrase first (first 60 chars)
+  const lead = text.slice(0, 64);
+  const hasExplicitHeaderCue =
+    /\b(?:class|grade|std\.?|kaksha)\s*(?:1[0-2]|[1-9])\b|^\s*[A-Za-z ]{3,22}:/i.test(
+      lead
+    );
+
+  if (hasExplicitHeaderCue) {
+    for (const [re, canonical] of subjectAliases) {
+      if (re.test(lead)) return canonical;
+    }
+  }
+
+  return null;
+}
+
 function looksLikeLiveWebQuery(raw: string): boolean {
   const text = raw.trim();
   if (!text) return false;
@@ -447,7 +515,7 @@ function needsAutoVisualDiagram(
   title?: string | null
 ): boolean {
   const combined = `${topic} ${title ?? ""}`;
-  return /\b(ray\s+diagram|convex\s+lens|concave\s+lens|capacitor|resistor|circuit|projectile|draw\s+a|labelled\s+diagram|parabola|semicircle|inscribed\s+rectangle|inscribed\s+triangle|right\s+circular\s+cylinder|cylinder|cone|ellipse|skew\s+lines|shortest\s+distance)\b/i.test(
+  return /\b(ray\s+diagram|convex\s+lens|concave\s+lens|capacitor|capacitors|resistor|resistors|circuit|in\s+parallel|in\s+series|projectile|draw\s+a|labelled\s+diagram|parabola|semicircle|inscribed\s+rectangle|inscribed\s+triangle|right\s+circular\s+cylinder|cylinder|cone|ellipse|skew\s+lines|shortest\s+distance|water\s+cycle|carbon\s+cycle|nitrogen\s+cycle)\b/i.test(
     combined
   );
 }
@@ -1444,6 +1512,10 @@ export default function ClassroomPage() {
       if (showIndicator) setLoadingStepNumber(stepNumber);
 
       const storeNow = useAppStore.getState();
+      const lockedClassLevel =
+        existingRec.plan.classLevel || roadmap.classLevel;
+      const lockedSubject = existingRec.plan.subject || roadmap.subject;
+
       const promise = (async (): Promise<LessonStep | null> => {
         try {
           const res = await fetch("/api/teach", {
@@ -1454,9 +1526,9 @@ export default function ClassroomPage() {
               topic: existingRec.topicQuery,
               lessonTitle: roadmap.title,
               mode: roadmap.mode,
-              classLevel: roadmap.classLevel,
+              classLevel: lockedClassLevel,
               stream: storeNow.selectedStream,
-              subject: roadmap.subject,
+              subject: lockedSubject,
               teacherId: storeNow.teacherId,
               language: existingRec.language,
               examMode: storeNow.examMode,
@@ -2204,10 +2276,35 @@ export default function ClassroomPage() {
 
     const storeNow = useAppStore.getState();
     const targetLang = overrideLang ?? storeNow.language ?? activeLang;
+
+    // Q06: Resolve explicit class & subject from the prompt before defaulting to store/Class 10
+    const explicitClass = extractExplicitClassFromPrompt(clean);
+    const explicitSubject = extractExplicitSubjectFromPrompt(clean);
     const targetClassLevel =
-      overrideMeta?.classLevel ?? storeNow.selectedClass ?? 10;
+      overrideMeta?.classLevel ?? explicitClass ?? storeNow.selectedClass ?? 10;
     const targetSubject =
-      overrideMeta?.subject ?? storeNow.selectedSubject ?? "General";
+      overrideMeta?.subject ??
+      explicitSubject ??
+      storeNow.selectedSubject ??
+      "General";
+
+    // Keep global store & scope ref synchronized so syllabus banner, history, and notes share one class
+    const nextScopeSub =
+      targetSubject && targetSubject !== "General"
+        ? targetSubject
+        : storeNow.selectedSubject;
+    restoredForScopeRef.current = `${targetClassLevel}::${normalizeNcertSubject(nextScopeSub)}`;
+    if (targetClassLevel !== storeNow.selectedClass) {
+      setSelectedClass(targetClassLevel);
+    }
+    if (
+      targetSubject &&
+      targetSubject !== "General" &&
+      !subjectsMatch(targetSubject, storeNow.selectedSubject)
+    ) {
+      setSelectedSubject(targetSubject);
+    }
+
     const copy = UI_COPY[targetLang];
 
     if (!forceFresh) {
@@ -2285,10 +2382,16 @@ export default function ClassroomPage() {
       setQuota(consumeDailyDoubt());
       const now = Date.now();
       const recordId = `ai_${now.toString(36)}`;
+      const resolvedSubject =
+        explicitSubject ??
+        (fullData.lesson.subject && fullData.lesson.subject !== "General"
+          ? fullData.lesson.subject
+          : targetSubject);
+
       const contractMeta = resolveLessonContractMeta(
         clean,
         targetClassLevel,
-        fullData.lesson.subject || targetSubject,
+        resolvedSubject,
         targetLang,
         fullData.contractMeta
       );
@@ -2304,6 +2407,7 @@ export default function ClassroomPage() {
       const lockedPlan = applyContractLockToPlan(
         {
           ...fullData.lesson,
+          subject: resolvedSubject,
           needsDiagram: wantsVisualDiagram,
           classLevel: targetClassLevel,
         },
@@ -2388,7 +2492,17 @@ export default function ClassroomPage() {
         return;
       }
 
-      const roadmap = roadmapData.roadmap;
+      const resolvedSubject =
+        explicitSubject ??
+        (roadmapData.roadmap.subject && roadmapData.roadmap.subject !== "General"
+          ? roadmapData.roadmap.subject
+          : targetSubject);
+
+      const roadmap: LessonRoadmap = {
+        ...roadmapData.roadmap,
+        classLevel: targetClassLevel,
+        subject: resolvedSubject,
+      };
       setPlanningRoadmap(roadmap);
       setPlanningPhase("preparing_step1");
 
@@ -2586,8 +2700,11 @@ export default function ClassroomPage() {
         signal: controller.signal,
         body: JSON.stringify({
           query: clean,
-          classLevel: activeClass,
-          subject: displaySubject ?? "General",
+          classLevel: extractExplicitClassFromPrompt(clean) ?? activeClass,
+          subject:
+            extractExplicitSubjectFromPrompt(clean) ??
+            displaySubject ??
+            "General",
           language: activeLang,
         }),
       });
@@ -2702,24 +2819,23 @@ export default function ClassroomPage() {
   const handleClassroomScanConfirm = (payload: ScanConfirmPayload) => {
     stopAudio();
     mic.stop();
-    const targetClass = payload.detectedClass ?? activeClass;
+    const explicitClass = extractExplicitClassFromPrompt(payload.text);
+    const explicitSubject = extractExplicitSubjectFromPrompt(payload.text);
+    const targetClass = payload.detectedClass ?? explicitClass ?? activeClass;
     const targetSub =
       payload.detectedSubject && payload.detectedSubject !== "General"
         ? payload.detectedSubject
-        : displaySubject;
+        : explicitSubject ?? displaySubject;
 
     restoredForScopeRef.current = `${targetClass}::${normalizeNcertSubject(targetSub)}`;
 
-    if (payload.detectedClass) setSelectedClass(payload.detectedClass);
-    if (payload.detectedSubject && payload.detectedSubject !== "General") {
-      setSelectedSubject(payload.detectedSubject);
+    if (targetClass) setSelectedClass(targetClass);
+    if (targetSub && targetSub !== "General") {
+      setSelectedSubject(targetSub);
     }
     void askTeacher(payload.text, activeLang, false, {
-      classLevel: payload.detectedClass ?? undefined,
-      subject:
-        payload.detectedSubject && payload.detectedSubject !== "General"
-          ? payload.detectedSubject
-          : undefined,
+      classLevel: targetClass,
+      subject: targetSub && targetSub !== "General" ? targetSub : undefined,
     });
   };
 

@@ -308,6 +308,46 @@ function buildCleanStepBullets(step: LessonStep, maxItems = 5): string[] {
   return out;
 }
 
+function getFinalAnswerPresentation(plan: LessonPlan): {
+  label: string;
+  cssClass: string;
+  noteFallback: string | null;
+} {
+  const status = String(plan.mathVerification?.status ?? "").toLowerCase();
+
+  if (status === "verified" || status === "passed") {
+    return {
+      label: "Verified Final Answer:",
+      cssClass: "final-ans",
+      noteFallback: null,
+    };
+  }
+
+  if (status === "failed_validation") {
+    return {
+      label: "Final Answer (Verification Warning — Check Steps):",
+      cssClass: "final-ans final-ans-warn",
+      noteFallback:
+        "Independent numerical validation flagged a potential discrepancy. Verify steps carefully with NCERT.",
+    };
+  }
+
+  if (status === "needs_review" || status === "validation_pending") {
+    return {
+      label: "Final Answer (Unverified — Review Recommended):",
+      cssClass: "final-ans final-ans-review",
+      noteFallback:
+        "This problem type was not independently verified by the symbolic/numeric checker. Cross-check against NCERT.",
+    };
+  }
+
+  return {
+    label: "Final Answer:",
+    cssClass: "final-ans",
+    noteFallback: null,
+  };
+}
+
 async function toPencilDataUrl(src: string): Promise<string> {
   return new Promise((resolve) => {
     const img = new Image();
@@ -450,7 +490,10 @@ export function buildPlainTextNotes(record: LessonRecordItem): string {
   lines.push("");
 
   if (plan.finalAnswer) {
-    lines.push(`FINAL ANSWER: ${plan.finalAnswer}`);
+    const pres = getFinalAnswerPresentation(plan);
+    lines.push(`${pres.label.toUpperCase()} ${plan.finalAnswer}`);
+    const note = plan.verificationNote || pres.noteFallback;
+    if (note) lines.push(`Check: ${note}`);
     lines.push("");
   }
 
@@ -497,7 +540,7 @@ export function buildPlainTextNotes(record: LessonRecordItem): string {
   return lines.join("\n").trim();
 }
 
-function buildPrintablePdfHtml(
+export function buildPrintablePdfHtml(
   record: LessonRecordItem,
   diagramSrc: string | null,
   diagramMode: "pencil" | "color"
@@ -545,71 +588,74 @@ function buildPrintablePdfHtml(
       null,
   }));
 
-  const stepsHtml = plan.steps
-    .map((step) => {
-      const mergedPoints = buildCleanStepBullets(step, 5);
-      const formulaStr = step.mathLatex || step.highlightFormula;
-      const preparedLatex = formulaStr ? prepareDisplayLatex(formulaStr) : "";
-      const cleanHeading = stripStepPrefix(step.boardHeading);
+  const renderStepBlock = (step: LessonStep) => {
+    const mergedPoints = buildCleanStepBullets(step, 5);
+    const formulaStr = step.mathLatex || step.highlightFormula;
+    const preparedLatex = formulaStr ? prepareDisplayLatex(formulaStr) : "";
+    const cleanHeading = stripStepPrefix(step.boardHeading);
 
-      return `
-        <div class="step-block">
-          <div class="step-head">
-            <span class="step-num">Step ${step.stepNumber}</span>
-            <h3>${formatRichHtml(cleanHeading || step.boardHeading)}</h3>
-          </div>
-
-          <p class="step-main">${formatRichHtml(step.explanation)}</p>
-
-          ${
-            step.whyThisStep
-              ? `<p class="soft-callout"><strong>Simple Samajh (Why it matters):</strong> ${formatRichHtml(
-                  step.whyThisStep
-                )}</p>`
-              : ""
-          }
-
-          ${
-            preparedLatex
-              ? `<div class="formula-box">$$${escapeHtml(preparedLatex)}$$</div>`
-              : ""
-          }
-
-          ${
-            mergedPoints.length > 0
-              ? `<ul class="detail-list">${mergedPoints
-                  .map((pt) => `<li>${formatRichHtml(pt)}</li>`)
-                  .join("")}</ul>`
-              : ""
-          }
-
-          ${
-            step.realLifeExample
-              ? `<p class="example-note"><strong>Easy Real-Life Example:</strong> ${formatRichHtml(
-                  step.realLifeExample
-                )}</p>`
-              : ""
-          }
-
-          ${
-            step.takeaway
-              ? `<p class="takeaway-line"><strong>Exam Takeaway:</strong> ${formatRichHtml(
-                  step.takeaway
-                )}</p>`
-              : ""
-          }
-
-          ${
-            step.ncertKeywords.length > 0
-              ? `<p class="kw-line"><strong>NCERT Keywords:</strong> ${step.ncertKeywords
-                  .map((k) => `<span class="kw">${escapeHtml(k)}</span>`)
-                  .join(" ")}</p>`
-              : ""
-          }
+    return `
+      <div class="step-block">
+        <div class="step-head">
+          <span class="step-num">Step ${step.stepNumber}</span>
+          <h3>${formatRichHtml(cleanHeading || step.boardHeading)}</h3>
         </div>
-      `;
-    })
-    .join("");
+
+        <p class="step-main">${formatRichHtml(step.explanation)}</p>
+
+        ${
+          step.whyThisStep
+            ? `<p class="soft-callout"><strong>Simple Samajh (Why it matters):</strong> ${formatRichHtml(
+                step.whyThisStep
+              )}</p>`
+            : ""
+        }
+
+        ${
+          preparedLatex
+            ? `<div class="formula-box">$$${escapeHtml(preparedLatex)}$$</div>`
+            : ""
+        }
+
+        ${
+          mergedPoints.length > 0
+            ? `<ul class="detail-list">${mergedPoints
+                .map((pt) => `<li>${formatRichHtml(pt)}</li>`)
+                .join("")}</ul>`
+            : ""
+        }
+
+        ${
+          step.realLifeExample
+            ? `<p class="example-note"><strong>Easy Real-Life Example:</strong> ${formatRichHtml(
+                step.realLifeExample
+              )}</p>`
+            : ""
+        }
+
+        ${
+          step.takeaway
+            ? `<p class="takeaway-line"><strong>Exam Takeaway:</strong> ${formatRichHtml(
+                step.takeaway
+              )}</p>`
+            : ""
+        }
+
+        ${
+          step.ncertKeywords.length > 0
+            ? `<p class="kw-line"><strong>NCERT Keywords:</strong> ${step.ncertKeywords
+                .map((k) => `<span class="kw">${escapeHtml(k)}</span>`)
+                .join(" ")}</p>`
+            : ""
+        }
+      </div>
+    `;
+  };
+
+  // Q08: Bind the section heading directly with the first step so it can never orphan at the bottom of a page
+  const stepsSectionNum = diagramSrc || plan.diagramLabels.length > 0 ? "3" : "2";
+  const firstStepHtml = plan.steps.length > 0 ? renderStepBlock(plan.steps[0]) : "";
+  const remainingStepsHtml = plan.steps.slice(1).map(renderStepBlock).join("");
 
   const diagramHtml =
     diagramSrc || plan.diagramLabels.length > 0
@@ -676,6 +722,9 @@ function buildPrintablePdfHtml(
         </section>
       `
       : "";
+
+  const finalAnswerPres = getFinalAnswerPresentation(plan);
+  const finalCheckNote = plan.verificationNote || finalAnswerPres.noteFallback;
 
   const workedHtml = plan.workedExample
     ? `
@@ -887,15 +936,20 @@ function buildPrintablePdfHtml(
       padding-bottom: 4px;
       border-bottom: 1px solid #e5e7eb;
       color: #111827;
+      break-after: avoid;
+      page-break-after: avoid;
     }
     h3 {
       font-size: 11.5pt;
       margin: 0;
       color: #0f172a;
+      break-after: avoid;
+      page-break-after: avoid;
     }
     p { margin: 6px 0; }
     .section { margin-bottom: 16px; }
     .avoid-break { break-inside: avoid; page-break-inside: avoid; }
+    .keep-with-first { break-inside: avoid; page-break-inside: avoid; }
     .overview-box {
       background: #faf8f4;
       border-left: 3.5px solid #d97706;
@@ -913,6 +967,8 @@ function buildPrintablePdfHtml(
       align-items: baseline;
       gap: 8px;
       margin-bottom: 4px;
+      break-after: avoid;
+      page-break-after: avoid;
     }
     .step-num {
       font-size: 8.5pt;
@@ -1013,6 +1069,16 @@ function buildPrintablePdfHtml(
       padding: 8px 12px;
       color: #064e3b;
     }
+    .final-ans-review {
+      background: #fffbeb;
+      border-color: #fcd34d;
+      color: #78350f;
+    }
+    .final-ans-warn {
+      background: #fff1f2;
+      border-color: #fda4af;
+      color: #881337;
+    }
     .sub-box {
       background: #f9fafb;
       border: 1px solid #e5e7eb;
@@ -1024,6 +1090,8 @@ function buildPrintablePdfHtml(
     .quiz-item {
       padding: 8px 0;
       border-bottom: 1px solid #e5e7eb;
+      break-inside: avoid;
+      page-break-inside: avoid;
     }
     .quiz-opts { font-size: 9.8pt; color: #374151; }
     .quiz-ans { font-size: 9.6pt; color: #065f46; }
@@ -1099,19 +1167,22 @@ function buildPrintablePdfHtml(
   ${diagramHtml}
 
   <section class="section">
-    <h2>${diagramSrc || plan.diagramLabels.length > 0 ? "3" : "2"}. Detailed Step-by-Step Theory (Simple Language)</h2>
-    ${stepsHtml}
+    <div class="keep-with-first">
+      <h2>${stepsSectionNum}. Detailed Step-by-Step Theory (Simple Language)</h2>
+      ${firstStepHtml}
+    </div>
+    ${remainingStepsHtml}
   </section>
 
   ${
     plan.finalAnswer
       ? `<section class="section avoid-break">
-          <div class="final-ans">
-            <strong>Verified Final Answer:</strong> ${formatRichHtml(plan.finalAnswer)}
+          <div class="${finalAnswerPres.cssClass}">
+            <strong>${escapeHtml(finalAnswerPres.label)}</strong> ${formatRichHtml(plan.finalAnswer)}
             ${
-              plan.verificationNote
+              finalCheckNote
                 ? `<div style="margin-top:4px;font-size:9.6pt;">Check: ${formatRichHtml(
-                    plan.verificationNote
+                    finalCheckNote
                   )}</div>`
                 : ""
             }
@@ -1166,10 +1237,25 @@ function buildPrintablePdfHtml(
           });
         }
       } catch (e) {}
-      setTimeout(function () {
+
+      var printed = false;
+      function triggerPrint() {
+        if (printed) return;
+        printed = true;
         window.focus();
         window.print();
-      }, 380);
+      }
+
+      if (document.fonts && document.fonts.ready) {
+        Promise.race([
+          document.fonts.ready,
+          new Promise(function (resolve) { setTimeout(resolve, 1200); })
+        ]).then(function () {
+          setTimeout(triggerPrint, 180);
+        });
+      } else {
+        setTimeout(triggerPrint, 450);
+      }
     });
   </script>
 </body>
@@ -1244,7 +1330,7 @@ export function NotesDrawer({
             } finally {
               window.setTimeout(() => iframe.remove(), 2500);
             }
-          }, 600);
+          }, 700);
         }
       }
     } finally {

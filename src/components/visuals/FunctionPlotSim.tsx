@@ -105,6 +105,9 @@ export function FunctionPlotSim({
     return formatNumericTick(v);
   };
 
+  const formatMetric = (v: number): string =>
+    formatNumericTick(Math.round(v * 10000) / 10000);
+
   const intervalLabel = hasInterval
     ? `[${formatBound(model.shadeFrom!)}, ${formatBound(model.shadeTo!)}]`
     : null;
@@ -118,9 +121,16 @@ export function FunctionPlotSim({
       : `${spec.secondLabel || "y₂"} = ${model.secondExpression}`
     : null;
 
+  const signedDiffersFromArea =
+    !model.hasTwoCurves &&
+    model.signedIntegral !== null &&
+    model.geometricArea !== null &&
+    (model.hasSignCrossing ||
+      Math.abs(model.signedIntegral - model.geometricArea) > 1e-4);
+
   return (
     <div className="flex flex-col gap-2.5 bg-[#FAF9F6] p-4 sm:p-5">
-      {/* Legend + Exact Integral Readout */}
+      {/* Legend + Exact Signed Integral & Geometric Area Readout */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex flex-wrap items-center gap-2">
           {title && <span className="font-extrabold text-ink">{title}</span>}
@@ -138,16 +148,43 @@ export function FunctionPlotSim({
 
         <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
           {intervalLabel && (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-blue-200 bg-blue-50 px-2.5 py-0.5 text-blue-900">
-              <span className="h-2 w-2 rounded-full bg-blue-600" />
-              {model.hasTwoCurves ? "Enclosed" : "Interval"} {intervalLabel}
-              {model.numericIntegral !== null && (
-                <span className="font-mono text-blue-700">
-                  • Area ≈{" "}
-                  {formatNumericTick(
-                    Math.round(model.numericIntegral * 1000) / 1000
-                  )}
-                </span>
+            <span className="inline-flex flex-wrap items-center gap-1.5 rounded-full border border-blue-200 bg-blue-50 px-2.5 py-0.5 text-blue-900">
+              <span
+                className={
+                  signedDiffersFromArea &&
+                  model.signedIntegral !== null &&
+                  model.signedIntegral < 0
+                    ? "h-2 w-2 rounded-full bg-rose-600"
+                    : "h-2 w-2 rounded-full bg-blue-600"
+                }
+              />
+              <span>
+                {model.hasTwoCurves ? "Enclosed" : "Interval"} {intervalLabel}
+              </span>
+              {model.hasTwoCurves ? (
+                model.geometricArea !== null && (
+                  <span className="font-mono text-blue-700">
+                    • Area ≈ {formatMetric(model.geometricArea)}
+                  </span>
+                )
+              ) : signedDiffersFromArea &&
+                model.signedIntegral !== null &&
+                model.geometricArea !== null ? (
+                <>
+                  <span className="font-mono text-rose-700">
+                    • ∫ ≈ {formatMetric(model.signedIntegral)}
+                  </span>
+                  <span className="font-mono text-blue-700">
+                    • Area ≈ {formatMetric(model.geometricArea)}
+                  </span>
+                </>
+              ) : (
+                model.signedIntegral !== null &&
+                model.geometricArea !== null && (
+                  <span className="font-mono text-blue-700">
+                    • ∫ = Area ≈ {formatMetric(model.geometricArea)}
+                  </span>
+                )
               )}
             </span>
           )}
@@ -215,17 +252,26 @@ export function FunctionPlotSim({
             })}
           </g>
 
-          {/* Clipped Shaded Region & Curves */}
+          {/* Clipped Shaded Region & Curves (positive = blue, negative = rose on single-curve) */}
           <g clipPath={`url(#${clipId})`}>
-            {model.shadedPolygons.map((poly, idx) => (
-              <path
-                key={`shade-${idx}`}
-                d={polygonPath(poly)}
-                fill="#2563EB"
-                fillOpacity="0.2"
-                stroke="none"
-              />
-            ))}
+            {model.shadedRegions.map((region, idx) => {
+              const fillColor = model.hasTwoCurves
+                ? region.sign === 1
+                  ? "#2563EB"
+                  : "#0F766E"
+                : region.sign === 1
+                  ? "#2563EB"
+                  : "#E11D48";
+              return (
+                <path
+                  key={`shade-${idx}`}
+                  d={polygonPath(region.points)}
+                  fill={fillColor}
+                  fillOpacity="0.22"
+                  stroke="none"
+                />
+              );
+            })}
 
             {/* Vertical boundary drop-lines */}
             {hasInterval &&
@@ -251,7 +297,7 @@ export function FunctionPlotSim({
                 );
               })}
 
-            {/* Live Hover Vertical Slice between Two Curves (shows Upper - Lower visually) */}
+            {/* Live Hover Vertical Slice between Two Curves */}
             {showHover && hoverX !== null && validY1 && validY2 && (
               <line
                 x1={toSvgX(hoverX)}

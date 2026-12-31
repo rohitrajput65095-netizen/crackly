@@ -22,6 +22,12 @@ function svgToDataUrl(svg: string): string {
   return `data:image/svg+xml;base64,${b64}`;
 }
 
+function fmtNum(n: number, maxDecimals = 2): string {
+  if (!Number.isFinite(n)) return "∞";
+  const rounded = Number(n.toFixed(maxDecimals));
+  return Object.is(rounded, -0) ? "0" : String(rounded);
+}
+
 function withDiagramTimeout<T>(
   promise: Promise<T>,
   ms: number
@@ -53,6 +59,12 @@ function withDiagramTimeout<T>(
   });
 }
 
+/**
+ * D02 + D07: Exact Cartesian Lens Ray Diagram (1/f = 1/v - 1/u, u < 0).
+ * - Strict focal equality tolerance (1e-6 * f) so u = -10.4, f = +10 gives v = +260, m = -25.
+ * - Safe viewport clamping with explicit compressed-scale indicator for extreme u or v.
+ * - Ray geometry always stays inside canvas and intersects at the drawn image tip.
+ */
 function buildLensRaySvg(text: string, title: string): string {
   const isConcave = /\bconcave\s+lens\b/i.test(text);
 
@@ -61,92 +73,169 @@ function buildLensRaySvg(text: string, title: string): string {
     text.match(/\bf\s*=\s*[+-]?(\d+(?:\.\d+)?)/i);
   const uMatch =
     text.match(
-      /(?:at\s+a\s+distance\s+of|distance\s+of|placed\s+at)\s*[+-]?(\d+(?:\.\d+)?)/i
+      /(?:at\s+a\s+distance\s+of|object\s+distance|distance\s+of|placed\s+at)\s*[+-]?(\d+(?:\.\d+)?)/i
     ) ?? text.match(/\bu\s*=\s*-?(\d+(?:\.\d+)?)/i);
   const hMatch =
     text.match(/height\s*(?:of|=|is)?\s*(\d+(?:\.\d+)?)/i) ??
     text.match(/\bh\s*=\s*(\d+(?:\.\d+)?)/i);
 
-  const fAbs = fMatch ? Math.max(1, parseFloat(fMatch[1])) : 15;
+  const fAbs = fMatch ? Math.max(0.5, parseFloat(fMatch[1])) : 15;
   const f = isConcave ? -fAbs : fAbs;
-  let uAbs = uMatch ? Math.max(1, parseFloat(uMatch[1])) : fAbs * 2;
+  let uAbs = uMatch ? Math.max(0.5, parseFloat(uMatch[1])) : fAbs * 2;
   if (!uMatch) {
     if (/beyond\s+2f/i.test(text)) uAbs = fAbs * 2.5;
     else if (/between\s+f.*2f/i.test(text)) uAbs = fAbs * 1.5;
     else if (/between\s+f.*o|inside\s+f/i.test(text)) uAbs = fAbs * 0.65;
+    else if (/\bat\s+f\b|at\s+focus/i.test(text)) uAbs = fAbs;
   }
-  const h = hMatch ? parseFloat(hMatch[1]) : 5;
+  const h = hMatch ? Math.max(0.1, parseFloat(hMatch[1])) : 5;
 
   const u = -uAbs;
-  const nearFocus = !isConcave && Math.abs(uAbs - fAbs) < 0.05 * fAbs;
-  const v = nearFocus ? Infinity : (f * u) / (u + f);
-  const m = nearFocus ? Infinity : v / u;
-  const hPrime = nearFocus ? Infinity : m * h;
+  // D02: Reserve infinity strictly for exact focus within floating-point tolerance
+  const atExactFocus = !isConcave && Math.abs(uAbs - fAbs) <= 1e-6 * fAbs;
+  const v = atExactFocus ? Infinity : (f * u) / (u + f);
+  const m = atExactFocus ? Infinity : v / u;
+  const hPrime = atExactFocus ? Infinity : m * h;
 
   const ox = 320;
-  const axisY = 195;
+  const axisY = 198;
   const uRatio = uAbs / fAbs;
-  const vRatio = Number.isFinite(v) ? Math.abs(v) / fAbs : 2.5;
-  const maxRatio = Math.max(2.15, uRatio, Math.min(3.4, vRatio));
-  const fPx = Math.max(52, Math.min(86, 225 / maxRatio));
+  const vRatio = Number.isFinite(v) ? Math.abs(v) / fAbs : 3.2;
 
-  const objX = ox - uRatio * fPx;
-  const objH = 68;
-  const objTipY = axisY - objH;
+  // D07: Choose focal pixel scale that fits normal cases accurately and compresses extreme cases cleanly
+  const MAX_RATIO_LINEAR = 3.25;
+  const uCompressed = uRatio > MAX_RATIO_LINEAR;
+  const vCompressed = !atExactFocus && vRatio > MAX_RATIO_LINEAR;
+  const isCompressed = uCompressed || vCompressed;
 
-  const isVirtual = !nearFocus && v < 0;
-  const imgX = nearFocus ? 595 : ox + (v / fAbs) * fPx;
-  const rawImgTipY = nearFocus ? axisY : axisY - m * objH;
-  const imgTipY = Math.max(56, Math.min(312, rawImgTipY));
+  const fitRatio = Math.max(
+    2.1,
+    Math.min(MAX_RATIO_LINEAR, uRatio),
+    atExactFocus ? 2.4 : Math.min(MAX_RATIO_LINEAR, vRatio)
+  );
+  const fPx = Math.max(54, Math.min(76, 224 / fitRatio));
 
   const f1X = ox - fPx;
   const f2X = ox + fPx;
   const twoF1X = ox - 2 * fPx;
   const twoF2X = ox + 2 * fPx;
 
-  const natureText = nearFocus
+  const objX = uCompressed
+    ? 68
+    : Math.max(68, Math.min(ox - 24, ox - uRatio * fPx));
+  const objH = isConcave ? 66 : 62;
+  const objTipY = axisY - objH;
+  const isVirtual = !atExactFocus && v < 0;
+
+  // Compute visually consistent image coordinates & rays inside canvas [48..342]
+  let imgX = 566;
+  let imgTipY = axisY;
+  let ray1EndX = 576;
+  let ray1EndY = objTipY;
+  let ray2EndX = 576;
+  let ray2EndY = axisY;
+  let virtualRay1BackX = f1X;
+  let virtualRay1BackY = axisY;
+
+  if (atExactFocus) {
+    // Outgoing rays are strictly parallel with slope = (axisY - objTipY) / fPx
+    const parallelSlope = objH / fPx;
+    const maxDxRay1 = Math.min(256, (336 - objTipY) / parallelSlope);
+    ray1EndX = ox + maxDxRay1;
+    ray1EndY = objTipY + parallelSlope * maxDxRay1;
+
+    const maxDxRay2 = Math.min(256, (336 - axisY) / parallelSlope);
+    ray2EndX = ox + maxDxRay2;
+    ray2EndY = axisY + parallelSlope * maxDxRay2;
+  } else if (isConcave) {
+    // Concave lens: Ray 1 diverges as if from F1; Ray 2 passes straight through O
+    const m1 = -objH / fPx; // negative in SVG y (goes upward as x increases)
+    const m2 = objH / (ox - objX); // positive in SVG y (goes downward as x increases)
+
+    // True visual intersection of virtual ray from F1 and central ray through O
+    const interX = (axisY - objTipY + m1 * ox - m2 * ox) / (m1 - m2);
+    const interY = axisY + m2 * (interX - ox);
+    imgX = Math.max(76, Math.min(ox - 18, interX));
+    imgTipY = Math.max(66, Math.min(axisY - 14, interY));
+
+    // Clamp diverging Ray 1 inside top border y >= 54
+    const maxDxUp = Math.min(244, (objTipY - 54) / Math.abs(m1));
+    ray1EndX = ox + maxDxUp;
+    ray1EndY = objTipY + m1 * maxDxUp;
+    virtualRay1BackX = f1X;
+    virtualRay1BackY = axisY;
+
+    // Clamp central Ray 2 inside bottom border y <= 336
+    const maxDxDown = Math.min(244, (336 - axisY) / Math.max(0.05, m2));
+    ray2EndX = ox + maxDxDown;
+    ray2EndY = axisY + m2 * maxDxDown;
+  } else if (isVirtual) {
+    // Convex lens with object inside F1 -> virtual, erect, magnified image on left
+    const rawImgX = ox + (v / fAbs) * fPx;
+    imgX = Math.max(72, Math.min(objX - 24, rawImgX));
+    const rawImgH = Math.abs(m) * objH;
+    const clampedImgH = Math.min(126, Math.max(objH + 14, rawImgH));
+    imgTipY = axisY - clampedImgH;
+
+    // Outgoing rays diverge on the right as if coming from (imgX, imgTipY)
+    const slope1 = (objTipY - imgTipY) / Math.max(12, ox - imgX);
+    const slope2 = (axisY - imgTipY) / Math.max(12, ox - imgX);
+
+    const maxDx1 = Math.min(230, (332 - objTipY) / Math.max(0.05, slope1));
+    ray1EndX = ox + maxDx1;
+    ray1EndY = objTipY + slope1 * maxDx1;
+
+    const maxDx2 = Math.min(230, (332 - axisY) / Math.max(0.05, slope2));
+    ray2EndX = ox + maxDx2;
+    ray2EndY = axisY + slope2 * maxDx2;
+  } else {
+    // Convex lens forming real, inverted image on the right (including near-focus v = +260!)
+    const rawImgX = ox + (v / fAbs) * fPx;
+    imgX = vCompressed ? 556 : Math.max(f2X + 14, Math.min(556, rawImgX));
+    const rawImgH = Math.abs(m) * objH;
+    const clampedImgH = Math.min(116, Math.max(20, rawImgH));
+    imgTipY = axisY + clampedImgH;
+
+    // Make both drawn rays cleanly meet at (imgX, imgTipY)
+    const slope1 = (imgTipY - objTipY) / Math.max(20, imgX - ox);
+    const slope2 = (imgTipY - axisY) / Math.max(20, imgX - ox);
+
+    const extX = Math.min(588, imgX + 22);
+    ray1EndX = extX;
+    ray1EndY = Math.min(342, objTipY + slope1 * (extX - ox));
+    ray2EndX = extX;
+    ray2EndY = Math.min(342, axisY + slope2 * (extX - ox));
+  }
+
+  const natureText = atExactFocus
     ? "IMAGE AT INFINITY (Parallel Rays)"
     : isVirtual
-      ? `VIRTUAL, ERECT (m = +${Math.abs(m).toFixed(2)})`
-      : Math.abs(Math.abs(m) - 1) < 0.05
+      ? `VIRTUAL, ERECT (m = +${fmtNum(Math.abs(m), 2)})`
+      : Math.abs(Math.abs(m) - 1) < 0.02
         ? `REAL, INVERTED, SAME SIZE (m = -1)`
         : Math.abs(m) < 1
-          ? `REAL, INVERTED, DIMINISHED (m = ${m.toFixed(2)})`
-          : `REAL, INVERTED, ENLARGED (m = ${m.toFixed(2)})`;
+          ? `REAL, INVERTED, DIMINISHED (m = ${fmtNum(m, 2)})`
+          : `REAL, INVERTED, ENLARGED (m = ${fmtNum(m, 2)})`;
 
-  const vLabel = nearFocus
+  const vLabel = atExactFocus
     ? "v = ∞"
-    : `v = ${v > 0 ? "+" : ""}${Number(v.toFixed(1))} cm`;
-  const hPrimeLabel = nearFocus
+    : `v = ${v > 0 ? "+" : ""}${fmtNum(v, 1)} cm`;
+  const hPrimeLabel = atExactFocus
     ? ""
-    : `h' = ${hPrime > 0 ? "+" : ""}${Number(hPrime.toFixed(1))} cm`;
-
-  const ray1EndX = isConcave
-    ? 560
-    : nearFocus
-      ? 575
-      : isVirtual
-        ? 545
-        : Math.min(595, imgX + 36);
-  const ray1Slope = isConcave
-    ? (objTipY - axisY) / fPx
-    : (axisY - objTipY) / fPx;
-  const ray1EndY = objTipY + ray1Slope * (ray1EndX - ox);
-
-  const ray2Slope = (axisY - objTipY) / (ox - objX);
-  const ray2EndX = nearFocus
-    ? 575
-    : isVirtual
-      ? 545
-      : Math.min(595, imgX + 36);
-  const ray2EndY = axisY + ray2Slope * (ray2EndX - ox);
+    : `h' = ${hPrime > 0 ? "+" : ""}${fmtNum(hPrime, 1)} cm`;
 
   const lensPath = isConcave
     ? `M ${ox - 16} 58 Q ${ox - 2} ${axisY} ${ox - 16} 332 L ${ox + 16} 332 Q ${ox + 2} ${axisY} ${ox + 16} 58 Z`
-    : `M ${ox} 56 Q ${ox + 28} ${axisY} ${ox} 334 Q ${ox - 28} ${axisY} ${ox} 56 Z`;
+    : `M ${ox} 56 Q ${ox + 26} ${axisY} ${ox} 334 Q ${ox - 26} ${axisY} ${ox} 56 Z`;
+
+  // Place image label cleanly without overlapping object label or canvas edges
+  const imgLabelX = Math.min(562, Math.max(88, imgX));
+  const imgLabelY = isVirtual
+    ? Math.max(64, imgTipY - 20)
+    : Math.min(338, imgTipY + 18);
 
   return `
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 385" width="1280" height="770">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 395" width="1280" height="790">
   <defs>
     <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
       <path d="M 24 0 L 0 0 0 24" fill="none" stroke="#E2E8F0" stroke-width="0.9"/>
@@ -164,190 +253,457 @@ function buildLensRaySvg(text: string, title: string): string {
     </marker>
   </defs>
 
-  <rect width="640" height="385" rx="16" fill="#FFFFFF"/>
-  <rect x="16" y="42" width="608" height="325" rx="12" fill="url(#grid)" stroke="#CBD5E1" stroke-width="1.2"/>
+  <rect width="640" height="395" rx="16" fill="#FFFFFF"/>
+  <rect x="16" y="42" width="608" height="337" rx="12" fill="url(#grid)" stroke="#CBD5E1" stroke-width="1.2"/>
 
-  <text x="20" y="28" font-family="system-ui, -apple-system, sans-serif" font-size="14" font-weight="800" fill="#0F172A">
-    ${escXml(title.toUpperCase())} (u = -${uAbs} cm, f = ${f > 0 ? "+" : ""}${f} cm)
+  <text x="20" y="28" font-family="system-ui, -apple-system, sans-serif" font-size="13.5" font-weight="800" fill="#0F172A">
+    ${escXml(title.slice(0, 42).toUpperCase())} (u = -${fmtNum(uAbs, 1)} cm, f = ${f > 0 ? "+" : ""}${fmtNum(f, 1)} cm)
   </text>
 
+  <!-- Principal axis & optical vertical -->
   <line x1="28" y1="${axisY}" x2="612" y2="${axisY}" stroke="#475569" stroke-width="1.8"/>
-  <line x1="${ox}" y1="48" x2="${ox}" y2="342" stroke="#64748B" stroke-width="1.2" stroke-dasharray="5 5"/>
+  <line x1="${ox}" y1="48" x2="${ox}" y2="344" stroke="#64748B" stroke-width="1.2" stroke-dasharray="5 5"/>
+
+  ${
+    uCompressed
+      ? `<g stroke="#64748B" stroke-width="1.8">
+          <rect x="108" y="${axisY - 6}" width="12" height="12" fill="#FFFFFF" stroke="none"/>
+          <line x1="110" y1="${axisY + 6}" x2="114" y2="${axisY - 6}"/>
+          <line x1="116" y1="${axisY + 6}" x2="120" y2="${axisY - 6}"/>
+        </g>`
+      : ""
+  }
+  ${
+    vCompressed && !isVirtual
+      ? `<g stroke="#64748B" stroke-width="1.8">
+          <rect x="494" y="${axisY - 6}" width="12" height="12" fill="#FFFFFF" stroke="none"/>
+          <line x1="496" y1="${axisY + 6}" x2="500" y2="${axisY - 6}"/>
+          <line x1="502" y1="${axisY + 6}" x2="506" y2="${axisY - 6}"/>
+        </g>`
+      : ""
+  }
 
   <path d="${lensPath}" fill="url(#lensFill)" stroke="#1D4ED8" stroke-width="2.2"/>
-  <text x="${ox}" y="53" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13" font-weight="800" fill="#0F172A">
+  <text x="${ox}" y="53" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12.5" font-weight="800" fill="#0F172A">
     ${isConcave ? "Concave Lens" : "Convex Lens"}
   </text>
 
   ${[
-    { x: twoF1X, label: "2F₁", sub: `(-${2 * fAbs} cm)` },
-    { x: f1X, label: "F₁", sub: `(-${fAbs} cm)` },
+    { x: twoF1X, label: "2F₁", sub: `(-${fmtNum(2 * fAbs, 1)})` },
+    { x: f1X, label: "F₁", sub: `(-${fmtNum(fAbs, 1)})` },
     { x: ox, label: "O", sub: "(0)" },
-    { x: f2X, label: "F₂", sub: `(+${fAbs} cm)` },
-    { x: twoF2X, label: "2F₂", sub: `(+${2 * fAbs} cm)` },
+    { x: f2X, label: "F₂", sub: `(+${fmtNum(fAbs, 1)})` },
+    { x: twoF2X, label: "2F₂", sub: `(+${fmtNum(2 * fAbs, 1)})` },
   ]
     .map(
       (pt) => `
-    <circle cx="${pt.x}" cy="${axisY}" r="4" fill="#0F172A"/>
-    <text x="${pt.x}" y="${axisY + 20}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13" font-weight="800" fill="#0F172A">${pt.label}</text>
-    <text x="${pt.x}" y="${axisY + 34}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="10.5" font-weight="600" fill="#475569">${pt.sub}</text>
+    <circle cx="${pt.x}" cy="${axisY}" r="3.8" fill="#0F172A"/>
+    <text x="${pt.x}" y="${axisY + 18}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" font-weight="800" fill="#0F172A">${pt.label}</text>
+    <text x="${pt.x}" y="${axisY + 31}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="10" font-weight="600" fill="#475569">${pt.sub}</text>
   `
     )
     .join("")}
 
-  <line x1="${objX}" y1="${objTipY}" x2="${ox}" y2="${objTipY}" stroke="#2563EB" stroke-width="2.8" marker-end="url(#arrowBlue)"/>
-  <line x1="${ox}" y1="${objTipY}" x2="${ray1EndX}" y2="${ray1EndY}" stroke="#2563EB" stroke-width="2.8" marker-end="url(#arrowBlue)"/>
-  <line x1="${objX}" y1="${objTipY}" x2="${ray2EndX}" y2="${ray2EndY}" stroke="#EA580C" stroke-width="2.5" marker-end="url(#arrowOrange)"/>
+  <!-- Incident & refracted rays -->
+  <line x1="${objX}" y1="${objTipY}" x2="${ox}" y2="${objTipY}" stroke="#2563EB" stroke-width="2.6" marker-end="url(#arrowBlue)"/>
+  <line x1="${ox}" y1="${objTipY}" x2="${ray1EndX.toFixed(1)}" y2="${ray1EndY.toFixed(1)}" stroke="#2563EB" stroke-width="2.6" marker-end="url(#arrowBlue)"/>
+  <line x1="${objX}" y1="${objTipY}" x2="${ray2EndX.toFixed(1)}" y2="${ray2EndY.toFixed(1)}" stroke="#EA580C" stroke-width="2.3" marker-end="url(#arrowOrange)"/>
 
+  ${
+    isConcave
+      ? `<line x1="${ox}" y1="${objTipY}" x2="${virtualRay1BackX.toFixed(1)}" y2="${virtualRay1BackY.toFixed(1)}" stroke="#2563EB" stroke-width="1.9" stroke-dasharray="6 4"/>`
+      : isVirtual
+        ? `
+          <line x1="${ox}" y1="${objTipY}" x2="${imgX.toFixed(1)}" y2="${imgTipY.toFixed(1)}" stroke="#2563EB" stroke-width="1.9" stroke-dasharray="6 4"/>
+          <line x1="${objX}" y1="${objTipY}" x2="${imgX.toFixed(1)}" y2="${imgTipY.toFixed(1)}" stroke="#EA580C" stroke-width="1.9" stroke-dasharray="6 4"/>
+        `
+        : ""
+  }
+
+  <!-- Object AB -->
+  <line x1="${objX}" y1="${axisY}" x2="${objX}" y2="${objTipY + 8}" stroke="#1D4ED8" stroke-width="5.5" stroke-linecap="round"/>
+  <polygon points="${objX},${objTipY - 2} ${objX - 8},${objTipY + 13} ${objX + 8},${objTipY + 13}" fill="#1D4ED8"/>
+  <text x="${Math.max(70, objX)}" y="${objTipY - 20}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12.5" font-weight="800" fill="#1E3A8A">Object AB</text>
+  <text x="${Math.max(70, objX)}" y="${objTipY - 6}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="10.5" font-weight="700" fill="#334155">(h = ${fmtNum(h, 1)} cm)</text>
+
+  <!-- Image A'B' -->
+  ${
+    !atExactFocus
+      ? `
+  <line x1="${imgX.toFixed(1)}" y1="${axisY}" x2="${imgX.toFixed(1)}" y2="${(imgTipY + (isVirtual ? 8 : -8)).toFixed(1)}" stroke="${isVirtual ? "#7C3AED" : "#DC2626"}" stroke-width="5.5" stroke-dasharray="${isVirtual ? "6 4" : "none"}" stroke-linecap="round"/>
   ${
     isVirtual
-      ? `
-  <line x1="${ox}" y1="${objTipY}" x2="${imgX}" y2="${imgTipY}" stroke="#2563EB" stroke-width="2" stroke-dasharray="6 4"/>
-  <line x1="${objX}" y1="${objTipY}" x2="${imgX}" y2="${imgTipY}" stroke="#EA580C" stroke-width="2" stroke-dasharray="6 4"/>
+      ? `<polygon points="${imgX.toFixed(1)},${(imgTipY - 2).toFixed(1)} ${(imgX - 8).toFixed(1)},${(imgTipY + 13).toFixed(1)} ${(imgX + 8).toFixed(1)},${(imgTipY + 13).toFixed(1)}" fill="#7C3AED"/>`
+      : `<polygon points="${imgX.toFixed(1)},${(imgTipY + 2).toFixed(1)} ${(imgX - 8).toFixed(1)},${(imgTipY - 13).toFixed(1)} ${(imgX + 8).toFixed(1)},${(imgTipY - 13).toFixed(1)}" fill="#DC2626"/>`
+  }
+  <text x="${imgLabelX.toFixed(1)}" y="${imgLabelY.toFixed(1)}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12.5" font-weight="800" fill="${isVirtual ? "#6D28D9" : "#B91C1C"}">Image A'B'</text>
+  <text x="${imgLabelX.toFixed(1)}" y="${(imgLabelY + 13).toFixed(1)}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="10.5" font-weight="700" fill="#334155">(${escXml(hPrimeLabel)})</text>
   `
       : ""
   }
 
-  <line x1="${objX}" y1="${axisY}" x2="${objX}" y2="${objTipY + 8}" stroke="#1D4ED8" stroke-width="6" stroke-linecap="round"/>
-  <polygon points="${objX},${objTipY - 2} ${objX - 9},${objTipY + 14} ${objX + 9},${objTipY + 14}" fill="#1D4ED8"/>
-  <text x="${objX}" y="${objTipY - 22}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13.5" font-weight="800" fill="#1E3A8A">Object AB</text>
-  <text x="${objX}" y="${objTipY - 7}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" font-weight="700" fill="#334155">(h = ${h} cm)</text>
-
+  <!-- Summary readout box (top-right, safe inside canvas) -->
+  <rect x="358" y="54" width="254" height="${isCompressed ? 66 : 52}" rx="10" fill="#FEF9C3" stroke="#EAB308" stroke-width="1.5"/>
+  <text x="485" y="74" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" font-weight="800" fill="#854D0E">${escXml(natureText)}</text>
+  <text x="485" y="92" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" font-weight="800" fill="#0F172A">u = -${fmtNum(uAbs, 1)} cm   |   ${escXml(vLabel)}</text>
   ${
-    !nearFocus
-      ? `
-  <line x1="${imgX}" y1="${axisY}" x2="${imgX}" y2="${imgTipY + (isVirtual ? 8 : -8)}" stroke="${isVirtual ? "#7C3AED" : "#DC2626"}" stroke-width="6" stroke-dasharray="${isVirtual ? "6 4" : "none"}" stroke-linecap="round"/>
-  ${
-    isVirtual
-      ? `<polygon points="${imgX},${imgTipY - 2} ${imgX - 9},${imgTipY + 14} ${imgX + 9},${imgTipY + 14}" fill="#7C3AED"/>`
-      : `<polygon points="${imgX},${imgTipY + 2} ${imgX - 9},${imgTipY - 14} ${imgX + 9},${imgTipY - 14}" fill="#DC2626"/>`
-  }
-  <text x="${Math.min(565, Math.max(95, imgX))}" y="${isVirtual ? Math.max(66, imgTipY - 12) : Math.min(346, imgTipY + 19)}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13" font-weight="800" fill="${isVirtual ? "#6D28D9" : "#B91C1C"}">Image A'B'</text>
-  <text x="${Math.min(565, Math.max(95, imgX))}" y="${isVirtual ? Math.max(80, imgTipY + 2) : Math.min(360, imgTipY + 33)}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" font-weight="700" fill="#334155">(${escXml(hPrimeLabel)})</text>
-  `
+    isCompressed
+      ? `<text x="485" y="109" text-anchor="middle" font-family="system-ui, sans-serif" font-size="10" font-weight="700" fill="#B45309">Compressed axis (not to scale)</text>`
       : ""
   }
 
-  <rect x="366" y="56" width="244" height="54" rx="10" fill="#FEF9C3" stroke="#EAB308" stroke-width="1.6"/>
-  <text x="488" y="77" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" font-weight="800" fill="#854D0E">${escXml(natureText)}</text>
-  <text x="488" y="96" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" font-weight="800" fill="#0F172A">u = -${uAbs} cm   |   ${escXml(vLabel)}</text>
-
-  <line x1="${objX}" y1="348" x2="${ox - 4}" y2="348" stroke="#0F172A" stroke-width="1.6"/>
-  <text x="${(objX + ox) / 2}" y="343" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" font-weight="800" fill="#0F172A">u = -${uAbs} cm</text>
-  ${
-    !nearFocus && !isVirtual
-      ? `
-  <line x1="${ox + 4}" y1="348" x2="${imgX}" y2="348" stroke="#0F172A" stroke-width="1.6"/>
-  <text x="${(ox + imgX) / 2}" y="343" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" font-weight="800" fill="#0F172A">${escXml(vLabel)}</text>
-  `
-      : ""
-  }
+  <!-- Bottom formula bar -->
+  <rect x="56" y="346" width="528" height="24" rx="7" fill="#EFF6FF" stroke="#93C5FD" stroke-width="1.2"/>
+  <text x="320" y="362" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" font-weight="800" fill="#1E3A8A">
+    Lens Formula: 1/f = 1/v - 1/u   |   f = ${f > 0 ? "+" : ""}${fmtNum(f, 1)} cm   |   ${escXml(vLabel)}   |   m = ${atExactFocus ? "∞" : fmtNum(m, 2)}
+  </text>
 </svg>`;
 }
 
+/**
+ * D01: Node-and-branch Series/Parallel Circuit SVG for Resistors & Capacitors.
+ * Computes Req/Ceq, branch currents/charges, and totals from the exact same model.
+ */
 function buildCircuitSvg(text: string, title: string): string {
-  const isCapacitor = /capacitor|capacitance|µf|uf|farad/i.test(text);
-  const isParallel = /\bparallel\b/i.test(text) && !/\bseries\b/i.test(text);
-  const vals = Array.from(
-    text.matchAll(/(\d+(?:\.\d+)?)\s*(?:µf|uf|mf|pf|ohm|Ω|kΩ)/gi)
-  )
-    .map((m) => m[0])
-    .slice(0, 3);
-  const voltMatch = text.match(/(\d+(?:\.\d+)?)\s*v(?:olt)?\b/i);
-  const vText = voltMatch ? `${voltMatch[1]} V` : "100 V";
-  const compVals =
-    vals.length >= 2
-      ? vals
+  const isCapacitor = /capacitor|capacitance|µf|uf|μf|farad/i.test(text);
+  const hasParallel = /\bparallel\b/i.test(text);
+  const hasSeries = /\bseries\b/i.test(text);
+  const isParallel = hasParallel && !hasSeries;
+
+  const unitRegex = isCapacitor
+    ? /(\d+(?:\.\d+)?)\s*(µF|uF|μF|mF|nF|pF|F|microfarads?|farads?)\b/gi
+    : /(\d+(?:\.\d+)?)\s*(kΩ|kohm|k\s*ohm|MΩ|ohms?|Ω)\b/gi;
+
+  const parsedComps: Array<{ val: number; unit: string; label: string }> = [];
+  for (const m of text.matchAll(unitRegex)) {
+    const num = parseFloat(m[1]);
+    if (!Number.isFinite(num) || num <= 0) continue;
+    const rawUnit = m[2].toLowerCase();
+    const normUnit = isCapacitor
+      ? rawUnit.includes("p")
+        ? "pF"
+        : rawUnit.includes("n")
+          ? "nF"
+          : rawUnit.includes("m")
+            ? "mF"
+            : rawUnit.includes("µ") || rawUnit.includes("μ") || rawUnit.includes("u") || rawUnit.includes("micro")
+              ? "µF"
+              : "F"
+      : rawUnit.includes("k")
+        ? "kΩ"
+        : rawUnit.includes("m")
+          ? "MΩ"
+          : "Ω";
+    parsedComps.push({
+      val: num,
+      unit: normUnit,
+      label: `${fmtNum(num, 2)} ${normUnit}`,
+    });
+    if (parsedComps.length >= 3) break;
+  }
+
+  const comps =
+    parsedComps.length >= 2
+      ? parsedComps
       : isCapacitor
-        ? ["2 µF", "3 µF", "6 µF"]
-        : ["4 Ω", "6 Ω", "12 Ω"];
+        ? [
+            { val: 2, unit: "µF", label: "2 µF" },
+            { val: 3, unit: "µF", label: "3 µF" },
+          ]
+        : [
+            { val: 6, unit: "Ω", label: "6 Ω" },
+            { val: 3, unit: "Ω", label: "3 Ω" },
+          ];
 
-  const compSymbol = (x: number, y: number, label: string, sub: string) =>
-    isCapacitor
-      ? `
-      <line x1="${x - 8}" y1="${y - 22}" x2="${x - 8}" y2="${y + 22}" stroke="#1D4ED8" stroke-width="4"/>
-      <line x1="${x + 8}" y1="${y - 22}" x2="${x + 8}" y2="${y + 22}" stroke="#1D4ED8" stroke-width="4"/>
-      <text x="${x}" y="${y - 30}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13" font-weight="800" fill="#0F172A">${escXml(label)}</text>
-      <text x="${x}" y="${y + 40}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" font-weight="700" fill="#1D4ED8">${escXml(sub)}</text>
-    `
-      : `
-      <polyline points="${x - 28},${y} ${x - 20},${y - 12} ${x - 10},${y + 12} ${x},${y - 12} ${x + 10},${y + 12} ${x + 20},${y - 12} ${x + 28},${y}" fill="none" stroke="#1D4ED8" stroke-width="3"/>
-      <text x="${x}" y="${y - 22}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13" font-weight="800" fill="#0F172A">${escXml(label)}</text>
-      <text x="${x}" y="${y + 30}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" font-weight="700" fill="#1D4ED8">${escXml(sub)}</text>
-    `;
+  const voltMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:V|volts?)\b/i);
+  const vVal = voltMatch ? Math.max(0.1, parseFloat(voltMatch[1])) : isCapacitor ? 100 : 12;
+  const vText = `${fmtNum(vVal, 1)} V`;
 
-  const xs = compVals.length === 2 ? [230, 410] : [180, 320, 460];
+  const sameUnit = comps.every((c) => c.unit === comps[0].unit);
+  const baseUnit = comps[0].unit;
   const symPrefix = isCapacitor ? "C" : "R";
 
-  return `
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 350" width="1280" height="700">
-  <rect width="640" height="350" rx="16" fill="#FFFFFF"/>
-  <rect x="16" y="42" width="608" height="292" rx="12" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
-  <text x="24" y="28" font-family="system-ui, sans-serif" font-size="14" font-weight="800" fill="#0F172A">
-    ${escXml(title.toUpperCase())} (${isParallel ? "PARALLEL" : "SERIES"} CIRCUIT)
-  </text>
+  // Exact physics calculations
+  let eqVal = 0;
+  let branchMetrics: string[] = [];
+  let totalMetricLabel = "";
+  let footerNote = "";
 
-  <path d="M 100 120 L 540 120 L 540 270 L 340 270 M 300 270 L 100 270 L 100 120" fill="none" stroke="#0F172A" stroke-width="2.8"/>
+  if (!isCapacitor) {
+    const ohmed = comps.map((c) =>
+      c.unit === "kΩ" ? c.val * 1000 : c.unit === "MΩ" ? c.val * 1e6 : c.val
+    );
+    if (isParallel) {
+      const invSum = ohmed.reduce((acc, r) => acc + 1 / r, 0);
+      eqVal = 1 / invSum;
+      const branchCurrents = ohmed.map((r) => vVal / r);
+      const totalI = branchCurrents.reduce((a, b) => a + b, 0);
+      branchMetrics = branchCurrents.map((i, idx) => `I${idx + 1} = ${fmtNum(i, 2)} A`);
+      totalMetricLabel = `I = ${fmtNum(totalI, 2)} A`;
+      const eqStr = sameUnit && baseUnit === "kΩ"
+        ? `${fmtNum(eqVal / 1000, 2)} kΩ`
+        : `${fmtNum(eqVal, 2)} Ω`;
+      footerNote = `Parallel: Same V = ${vText} across each branch  |  Req = ${eqStr}  |  Total I = ${fmtNum(totalI, 2)} A`;
+    } else {
+      eqVal = ohmed.reduce((a, b) => a + b, 0);
+      const totalI = vVal / eqVal;
+      branchMetrics = ohmed.map((r, idx) => `V${idx + 1} = ${fmtNum(totalI * r, 2)} V`);
+      totalMetricLabel = `I = ${fmtNum(totalI, 2)} A`;
+      const eqStr = sameUnit && baseUnit === "kΩ"
+        ? `${fmtNum(eqVal / 1000, 2)} kΩ`
+        : `${fmtNum(eqVal, 2)} Ω`;
+      footerNote = `Series: Same current I = ${fmtNum(totalI, 2)} A through each resistor  |  Req = ${eqStr}`;
+    }
+  } else {
+    const chargeUnit = baseUnit === "µF" ? "µC" : baseUnit === "mF" ? "mC" : baseUnit === "nF" ? "nC" : baseUnit === "pF" ? "pC" : "C";
+    if (isParallel) {
+      eqVal = comps.reduce((a, c) => a + c.val, 0);
+      const totalQ = eqVal * vVal;
+      branchMetrics = comps.map((c, idx) => `Q${idx + 1} = ${fmtNum(c.val * vVal, 1)} ${chargeUnit}`);
+      totalMetricLabel = `Q = ${fmtNum(totalQ, 1)} ${chargeUnit}`;
+      footerNote = `Parallel: Same V = ${vText} on each branch  |  Ceq = ${fmtNum(eqVal, 2)} ${baseUnit}  |  Total Q = ${fmtNum(totalQ, 1)} ${chargeUnit}`;
+    } else {
+      const invSum = comps.reduce((acc, c) => acc + 1 / c.val, 0);
+      eqVal = 1 / invSum;
+      const totalQ = eqVal * vVal;
+      branchMetrics = comps.map((c, idx) => `V${idx + 1} = ${fmtNum(totalQ / c.val, 1)} V`);
+      totalMetricLabel = `Q = ${fmtNum(totalQ, 1)} ${chargeUnit}`;
+      footerNote = `Series: Same charge Q = ${fmtNum(totalQ, 1)} ${chargeUnit} on each capacitor  |  Ceq = ${fmtNum(eqVal, 2)} ${baseUnit}`;
+    }
+  }
 
-  ${xs.map((x) => `<rect x="${x - 30}" y="95" width="60" height="50" fill="#F8FAFC"/>`).join("")}
+  const drawComponent = (x: number, y: number, idx: number, valLabel: string, metric?: string) => {
+    const name = `${symPrefix}${idx + 1} = ${valLabel}`;
+    if (isCapacitor) {
+      return `
+        <rect x="${x - 12}" y="${y - 22}" width="24" height="44" fill="#F8FAFC"/>
+        <line x1="${x - 7}" y1="${y - 18}" x2="${x - 7}" y2="${y + 18}" stroke="#1D4ED8" stroke-width="3.8"/>
+        <line x1="${x + 7}" y1="${y - 18}" x2="${x + 7}" y2="${y + 18}" stroke="#1D4ED8" stroke-width="3.8"/>
+        <text x="${x}" y="${y - 24}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" font-weight="800" fill="#0F172A">${escXml(name)}</text>
+        ${metric ? `<text x="${x}" y="${y + 32}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" font-weight="700" fill="#059669">${escXml(metric)}</text>` : ""}
+      `;
+    }
+    return `
+      <rect x="${x - 32}" y="${y - 14}" width="64" height="28" fill="#F8FAFC"/>
+      <polyline points="${x - 30},${y} ${x - 22},${y - 10} ${x - 12},${y + 10} ${x - 2},${y - 10} ${x + 8},${y + 10} ${x + 18},${y - 10} ${x + 26},${y + 10} ${x + 30},${y}" fill="none" stroke="#1D4ED8" stroke-width="2.8" stroke-linejoin="round"/>
+      <text x="${x}" y="${y - 18}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" font-weight="800" fill="#0F172A">${escXml(name)}</text>
+      ${metric ? `<text x="${x}" y="${y + 25}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" font-weight="700" fill="#059669">${escXml(metric)}</text>` : ""}
+    `;
+  };
 
-  ${xs
-    .map((x, i) =>
-      compSymbol(x, 120, `${symPrefix}${i + 1}`, compVals[i] ?? "")
-    )
-    .join("")}
+  if (isParallel) {
+    // Explicit parallel nodes & separate horizontal branches across the voltage source
+    const leftRail = 152;
+    const rightRail = 516;
+    const branchYs =
+      comps.length === 2 ? [108, 198] : [92, 162, 232];
+    const topY = branchYs[0];
+    const bottomY = 278;
 
-  <line x1="305" y1="248" x2="305" y2="292" stroke="#DC2626" stroke-width="4.5"/>
-  <line x1="322" y1="258" x2="322" y2="282" stroke="#0F172A" stroke-width="3.5"/>
-  <text x="290" y="254" font-family="system-ui, sans-serif" font-size="14" font-weight="900" fill="#DC2626">+</text>
-  <text x="330" y="254" font-family="system-ui, sans-serif" font-size="14" font-weight="900" fill="#0F172A">-</text>
-  <rect x="255" y="298" width="130" height="26" rx="8" fill="#FEF9C3" stroke="#EAB308" stroke-width="1.4"/>
-  <text x="320" y="316" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13" font-weight="800" fill="#0F172A">Battery V = ${escXml(vText)}</text>
+    const branchesSvg = comps
+      .map((c, idx) => {
+        const y = branchYs[idx];
+        return `
+          <line x1="${leftRail}" y1="${y}" x2="${rightRail}" y2="${y}" stroke="#0F172A" stroke-width="2.4"/>
+          <circle cx="${leftRail}" cy="${y}" r="4.2" fill="#0F172A"/>
+          <circle cx="${rightRail}" cy="${y}" r="4.2" fill="#0F172A"/>
+          ${
+            !isCapacitor
+              ? `<line x1="${leftRail + 28}" y1="${y}" x2="${leftRail + 74}" y2="${y}" stroke="#059669" stroke-width="2.2" marker-end="url(#arrGreenCkt)"/>`
+              : ""
+          }
+          ${drawComponent(334, y, idx, c.label, branchMetrics[idx])}
+        `;
+      })
+      .join("");
 
-  <text x="320" y="196" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13" font-weight="800" fill="#059669">
-    ${isCapacitor ? "Same charge Q flows through every capacitor in series" : "Same current I flows through every resistor in series"}
-  </text>
-</svg>`;
-}
-
-function buildProjectileSvg(text: string, title: string): string {
-  const angleMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:°|deg|degree)/i);
-  const speedMatch = text.match(/(\d+(?:\.\d+)?)\s*m\/s/i);
-  const angle = angleMatch ? angleMatch[1] : "37";
-  const speed = speedMatch ? speedMatch[1] : "50";
-
-  return `
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" width="1280" height="720">
+    return `
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 375" width="1280" height="750">
   <defs>
-    <marker id="arrRed" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+    <marker id="arrGreenCkt" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/>
+    </marker>
+    <marker id="arrRedCkt" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto">
       <path d="M 0 1 L 10 5 L 0 9 z" fill="#DC2626"/>
     </marker>
   </defs>
-  <rect width="640" height="360" rx="16" fill="#FFFFFF"/>
-  <rect x="16" y="42" width="608" height="302" rx="12" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
+  <rect width="640" height="375" rx="16" fill="#FFFFFF"/>
+  <rect x="16" y="42" width="608" height="317" rx="12" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
   <text x="24" y="28" font-family="system-ui, sans-serif" font-size="14" font-weight="800" fill="#0F172A">
-    ${escXml(title.toUpperCase())} (u = ${speed} m/s, θ = ${angle}°)
+    ${escXml(title.slice(0, 44).toUpperCase())} (PARALLEL CIRCUIT)
   </text>
 
-  <line x1="65" y1="290" x2="585" y2="290" stroke="#0F172A" stroke-width="2.2"/>
-  <line x1="65" y1="290" x2="65" y2="72" stroke="#0F172A" stroke-width="2.2"/>
-  <text x="580" y="312" font-family="system-ui, sans-serif" font-size="13" font-weight="800" fill="#0F172A">X (Range R)</text>
-  <text x="48" y="82" font-family="system-ui, sans-serif" font-size="13" font-weight="800" fill="#0F172A">Y</text>
+  <!-- Outer source loop + parallel vertical buses -->
+  <path d="M 78 ${topY} L ${leftRail} ${topY} L ${leftRail} ${branchYs[branchYs.length - 1]} M ${rightRail} ${topY} L ${rightRail} ${bottomY} L 78 ${bottomY} L 78 212 M 78 182 L 78 ${topY}" fill="none" stroke="#0F172A" stroke-width="2.6"/>
 
-  <path d="M 65 290 Q 315 -20 565 290" fill="none" stroke="#2563EB" stroke-width="3.4" stroke-dasharray="8 5"/>
+  <!-- Battery on left vertical supply branch -->
+  <line x1="56" y1="184" x2="100" y2="184" stroke="#DC2626" stroke-width="4.2"/>
+  <line x1="66" y1="204" x2="90" y2="204" stroke="#0F172A" stroke-width="3.4"/>
+  <text x="44" y="182" font-family="system-ui, sans-serif" font-size="14" font-weight="900" fill="#DC2626">+</text>
+  <text x="45" y="212" font-family="system-ui, sans-serif" font-size="14" font-weight="900" fill="#0F172A">−</text>
+  <rect x="30" y="218" width="96" height="24" rx="7" fill="#FEF9C3" stroke="#EAB308" stroke-width="1.3"/>
+  <text x="78" y="234" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" font-weight="800" fill="#0F172A">V = ${escXml(vText)}</text>
 
-  <line x1="65" y1="290" x2="175" y2="175" stroke="#DC2626" stroke-width="3.4" marker-end="url(#arrRed)"/>
-  <text x="155" y="168" font-family="system-ui, sans-serif" font-size="13.5" font-weight="800" fill="#DC2626">u = ${speed} m/s</text>
-  <text x="115" y="278" font-family="system-ui, sans-serif" font-size="13" font-weight="800" fill="#0F172A">θ = ${angle}°</text>
+  <!-- Total current indicator entering split node -->
+  <line x1="94" y1="${topY}" x2="136" y2="${topY}" stroke="#DC2626" stroke-width="2.4" marker-end="url(#arrRedCkt)"/>
+  <text x="112" y="${topY - 12}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" font-weight="800" fill="#DC2626">${escXml(totalMetricLabel)}</text>
 
-  <line x1="315" y1="135" x2="315" y2="290" stroke="#059669" stroke-width="2.2" stroke-dasharray="5 4"/>
-  <circle cx="315" cy="135" r="6" fill="#059669"/>
-  <rect x="242" y="84" width="146" height="40" rx="8" fill="#ECFDF5" stroke="#10B981" stroke-width="1.5"/>
-  <text x="315" y="102" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" font-weight="800" fill="#065F46">Max Height (H)</text>
-  <text x="315" y="117" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" font-weight="700" fill="#047857">v_y = 0 at top!</text>
+  <!-- Parallel Branches -->
+  ${branchesSvg}
 
-  <rect x="245" y="302" width="140" height="28" rx="8" fill="#FEF9C3" stroke="#EAB308" stroke-width="1.4"/>
-  <text x="315" y="320" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12.5" font-weight="800" fill="#0F172A">Horizontal Range R</text>
+  <!-- Summary Banner -->
+  <rect x="34" y="314" width="572" height="32" rx="8" fill="#ECFDF5" stroke="#10B981" stroke-width="1.4"/>
+  <text x="320" y="335" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.8" font-weight="800" fill="#065F46">${escXml(footerNote)}</text>
+</svg>`;
+  }
+
+  // Series Circuit Topology
+  const xs = comps.length === 2 ? [232, 412] : [184, 320, 456];
+  return `
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 365" width="1280" height="730">
+  <defs>
+    <marker id="arrRedSeries" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#DC2626"/>
+    </marker>
+  </defs>
+  <rect width="640" height="365" rx="16" fill="#FFFFFF"/>
+  <rect x="16" y="42" width="608" height="307" rx="12" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
+  <text x="24" y="28" font-family="system-ui, sans-serif" font-size="14" font-weight="800" fill="#0F172A">
+    ${escXml(title.slice(0, 44).toUpperCase())} (SERIES CIRCUIT)
+  </text>
+
+  <path d="M 96 128 L 544 128 L 544 252 L 336 252 M 304 252 L 96 252 L 96 128" fill="none" stroke="#0F172A" stroke-width="2.6"/>
+
+  <line x1="112" y1="128" x2="148" y2="128" stroke="#DC2626" stroke-width="2.4" marker-end="url(#arrRedSeries)"/>
+  <text x="128" y="114" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" font-weight="800" fill="#DC2626">${escXml(totalMetricLabel)}</text>
+
+  ${xs
+    .map((x, i) =>
+      drawComponent(x, 128, i, comps[i].label, branchMetrics[i])
+    )
+    .join("")}
+
+  <line x1="306" y1="230" x2="306" y2="274" stroke="#DC2626" stroke-width="4.2"/>
+  <line x1="324" y1="240" x2="324" y2="264" stroke="#0F172A" stroke-width="3.4"/>
+  <text x="292" y="238" font-family="system-ui, sans-serif" font-size="14" font-weight="900" fill="#DC2626">+</text>
+  <text x="334" y="238" font-family="system-ui, sans-serif" font-size="14" font-weight="900" fill="#0F172A">−</text>
+  <rect x="262" y="276" width="116" height="24" rx="7" fill="#FEF9C3" stroke="#EAB308" stroke-width="1.3"/>
+  <text x="320" y="292" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" font-weight="800" fill="#0F172A">V = ${escXml(vText)}</text>
+
+  <rect x="34" y="308" width="572" height="30" rx="8" fill="#ECFDF5" stroke="#10B981" stroke-width="1.4"/>
+  <text x="320" y="328" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.8" font-weight="800" fill="#065F46">${escXml(footerNote)}</text>
+</svg>`;
+}
+
+/**
+ * D06: Physics-derived Projectile Trajectory SVG.
+ * Computes exact R, H, T from speed u, angle θ, and g = 9.8 m/s² (level ground),
+ * plots true uniform-scale parabola and launch tangent, and keeps all labels inside canvas.
+ */
+function buildProjectileSvg(text: string, title: string): string {
+  const angleMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:°|deg|degrees?)/i);
+  const speedMatch = text.match(/(\d+(?:\.\d+)?)\s*m\s*\/\s*s/i);
+  const gMatch = text.match(/\bg\s*=\s*(\d+(?:\.\d+)?)/i);
+
+  const angleDeg = angleMatch
+    ? Math.max(5, Math.min(85, parseFloat(angleMatch[1])))
+    : 45;
+  const speed = speedMatch
+    ? Math.max(1, parseFloat(speedMatch[1]))
+    : 20;
+  const g = gMatch ? Math.max(1, parseFloat(gMatch[1])) : 9.8;
+
+  const rad = (angleDeg * Math.PI) / 180;
+  const ux = speed * Math.cos(rad);
+  const uy = speed * Math.sin(rad);
+  const timeOfFlight = (2 * uy) / g;
+  const range = (speed * speed * Math.sin(2 * rad)) / g;
+  const maxHeight = (uy * uy) / (2 * g);
+
+  // Uniform physical scale so launch tangent angle matches true θ visually
+  const originX = 72;
+  const groundY = 286;
+  const maxPlotW = 472;
+  const maxPlotH = 188;
+  const scale = Math.min(
+    maxPlotW / Math.max(range, 0.1),
+    maxPlotH / Math.max(maxHeight, 0.1)
+  );
+
+  const pts: string[] = [];
+  const samples = 44;
+  for (let i = 0; i <= samples; i++) {
+    const t = (i / samples) * timeOfFlight;
+    const xm = ux * t;
+    const ym = Math.max(0, uy * t - 0.5 * g * t * t);
+    const px = originX + xm * scale;
+    const py = groundY - ym * scale;
+    pts.push(`${px.toFixed(1)},${py.toFixed(1)}`);
+  }
+
+  const endX = originX + range * scale;
+  const midX = originX + (range * scale) / 2;
+  const peakY = groundY - maxHeight * scale;
+
+  // True launch tangent vector of length 82px at exact angle θ
+  const vecLen = 82;
+  const vecEndX = originX + vecLen * Math.cos(rad);
+  const vecEndY = groundY - vecLen * Math.sin(rad);
+
+  const arcR = 34;
+  const arcEndX = originX + arcR * Math.cos(rad);
+  const arcEndY = groundY - arcR * Math.sin(rad);
+
+  // Place H-box safely inside canvas
+  const hBoxX = Math.max(84, Math.min(444, midX - 78));
+  const hBoxY = Math.max(54, peakY - 46);
+
+  return `
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 375" width="1280" height="750">
+  <defs>
+    <marker id="arrRedProj" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#DC2626"/>
+    </marker>
+  </defs>
+  <rect width="640" height="375" rx="16" fill="#FFFFFF"/>
+  <rect x="16" y="42" width="608" height="317" rx="12" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
+
+  <text x="24" y="28" font-family="system-ui, sans-serif" font-size="13.5" font-weight="800" fill="#0F172A">
+    ${escXml(title.slice(0, 38).toUpperCase())} (u = ${fmtNum(speed, 1)} m/s, θ = ${fmtNum(angleDeg, 1)}°)
+  </text>
+
+  <!-- Axes (all labels safely inside [24, 614]) -->
+  <line x1="${originX}" y1="${groundY}" x2="582" y2="${groundY}" stroke="#0F172A" stroke-width="2"/>
+  <line x1="${originX}" y1="${groundY}" x2="${originX}" y2="66" stroke="#0F172A" stroke-width="2"/>
+  <text x="608" y="${groundY + 4}" text-anchor="end" font-family="system-ui, sans-serif" font-size="12" font-weight="800" fill="#0F172A">X (m)</text>
+  <text x="${originX - 8}" y="62" text-anchor="end" font-family="system-ui, sans-serif" font-size="12" font-weight="800" fill="#0F172A">Y (m)</text>
+
+  <!-- Exact Physics Parabola -->
+  <polyline points="${pts.join(" ")}" fill="none" stroke="#2563EB" stroke-width="3.2" stroke-dasharray="8 4"/>
+
+  <!-- Exact Launch Tangent Vector & Angle Arc -->
+  <path d="M ${originX + arcR} ${groundY} A ${arcR} ${arcR} 0 0 0 ${arcEndX.toFixed(1)} ${arcEndY.toFixed(1)}" fill="none" stroke="#DC2626" stroke-width="1.5"/>
+  <line x1="${originX}" y1="${groundY}" x2="${vecEndX.toFixed(1)}" y2="${vecEndY.toFixed(1)}" stroke="#DC2626" stroke-width="3" marker-end="url(#arrRedProj)"/>
+  <text x="${Math.min(540, vecEndX + 8).toFixed(1)}" y="${Math.max(68, vecEndY - 4).toFixed(1)}" font-family="system-ui, sans-serif" font-size="12" font-weight="800" fill="#DC2626">u = ${fmtNum(speed, 1)} m/s</text>
+  <text x="${(originX + arcR + 6).toFixed(1)}" y="${(groundY - 6).toFixed(1)}" font-family="system-ui, sans-serif" font-size="11.5" font-weight="800" fill="#0F172A">θ = ${fmtNum(angleDeg, 1)}°</text>
+
+  <!-- Max Height marker -->
+  <line x1="${midX.toFixed(1)}" y1="${peakY.toFixed(1)}" x2="${midX.toFixed(1)}" y2="${groundY}" stroke="#059669" stroke-width="2" stroke-dasharray="5 4"/>
+  <circle cx="${midX.toFixed(1)}" cy="${peakY.toFixed(1)}" r="5" fill="#059669"/>
+  <circle cx="${endX.toFixed(1)}" cy="${groundY}" r="4.5" fill="#2563EB"/>
+
+  <rect x="${hBoxX.toFixed(1)}" y="${hBoxY.toFixed(1)}" width="156" height="36" rx="8" fill="#ECFDF5" stroke="#10B981" stroke-width="1.4"/>
+  <text x="${(hBoxX + 78).toFixed(1)}" y="${(hBoxY + 15).toFixed(1)}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" font-weight="800" fill="#065F46">Max Height H = ${fmtNum(maxHeight, 2)} m</text>
+  <text x="${(hBoxX + 78).toFixed(1)}" y="${(hBoxY + 29).toFixed(1)}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="10.5" font-weight="700" fill="#047857">v_y = 0 at peak</text>
+
+  <!-- Range tick label -->
+  <text x="${Math.min(568, endX).toFixed(1)}" y="${groundY + 16}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" font-weight="800" fill="#1D4ED8">R = ${fmtNum(range, 2)} m</text>
+
+  <!-- Assumptions & Results Banner -->
+  <rect x="44" y="316" width="552" height="30" rx="8" fill="#FEF9C3" stroke="#EAB308" stroke-width="1.4"/>
+  <text x="320" y="336" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" font-weight="800" fill="#0F172A">
+    Range R = ${fmtNum(range, 2)} m   |   H = ${fmtNum(maxHeight, 2)} m   |   T = ${fmtNum(timeOfFlight, 2)} s   (g = ${fmtNum(g, 1)} m/s², level ground)
+  </text>
 </svg>`;
 }
 
@@ -544,9 +900,8 @@ function buildParabolaRectSvg(text: string, title: string): string {
   );
   const aVal = eqMatch ? parseFloat(eqMatch[1]) : 12;
   const bVal = eqMatch && eqMatch[2] ? parseFloat(eqMatch[2]) : 1;
-  const aStr = Number.isInteger(aVal) ? String(aVal) : aVal.toFixed(1);
-  const bPrefix =
-    bVal === 1 ? "" : Number.isInteger(bVal) ? String(bVal) : bVal.toFixed(1);
+  const aStr = fmtNum(aVal, 1);
+  const bPrefix = bVal === 1 ? "" : fmtNum(bVal, 1);
   const eqStr = `y = ${aStr} - ${bPrefix}x²`;
 
   const cx = 320;
@@ -560,7 +915,7 @@ function buildParabolaRectSvg(text: string, title: string): string {
   const rootVal = Math.sqrt(aVal / bVal);
   const rootLabel = Number.isInteger(rootVal)
     ? String(rootVal)
-    : `√${Number.isInteger(aVal / bVal) ? aVal / bVal : (aVal / bVal).toFixed(1)}`;
+    : `√${fmtNum(aVal / bVal, 1)}`;
 
   const pts: string[] = [];
   for (let i = -24; i <= 24; i++) {
@@ -591,9 +946,7 @@ function buildParabolaRectSvg(text: string, title: string): string {
   <text x="${cx + 8}" y="72" font-family="system-ui, sans-serif" font-size="12" font-weight="800" fill="#334155">Y</text>
 
   <polygon points="${cx - halfSpanPx},${axisY} ${pts.join(" ")} ${cx + halfSpanPx},${axisY}" fill="#EFF6FF" fill-opacity="0.72"/>
-
   <rect x="${cx - rx}" y="${axisY - ry}" width="${2 * rx}" height="${ry}" fill="#FEF9C3" fill-opacity="0.88" stroke="#D97706" stroke-width="2.6"/>
-
   <polyline points="${pts.join(" ")}" fill="none" stroke="#1D4ED8" stroke-width="3.2"/>
 
   <circle cx="${cx}" cy="${topY}" r="4.5" fill="#1D4ED8"/>
@@ -643,7 +996,6 @@ function buildSemicircleRectSvg(text: string, title: string): string {
   <line x1="${cx}" y1="${cy + 16}" x2="${cx}" y2="74" stroke="#64748B" stroke-width="1.5" stroke-dasharray="5 4"/>
 
   <path d="M ${cx - R} ${cy} A ${R} ${R} 0 0 1 ${cx + R} ${cy}" fill="#EFF6FF" fill-opacity="0.7" stroke="#1D4ED8" stroke-width="3"/>
-
   <rect x="${cx - rx}" y="${cy - ry}" width="${2 * rx}" height="${ry}" fill="#FEF9C3" fill-opacity="0.82" stroke="#D97706" stroke-width="2.6"/>
 
   <line x1="${cx}" y1="${cy}" x2="${cx + rx}" y2="${cy - ry}" stroke="#DC2626" stroke-width="2.4" stroke-dasharray="6 4"/>
@@ -686,7 +1038,6 @@ function buildTriangleRectSvg(text: string, title: string): string {
   </text>
 
   <polygon points="320,80 120,296 520,296" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="3"/>
-
   <rect x="220" y="188" width="200" height="108" fill="#FEF9C3" fill-opacity="0.85" stroke="#D97706" stroke-width="2.6"/>
 
   <line x1="320" y1="80" x2="320" y2="296" stroke="#059669" stroke-width="2" stroke-dasharray="5 4"/>
@@ -708,40 +1059,129 @@ function buildTriangleRectSvg(text: string, title: string): string {
 </svg>`;
 }
 
+/**
+ * D08: Cycle-aware fallback schematic.
+ * - For cyclic topics (water cycle, carbon cycle, etc.), draws a closed directed cycle with arrows.
+ * - For general topics when textbook lookup is unavailable, explicitly labels it as a Concept Outline.
+ */
 function buildStructuredConceptSvg(title: string, labels: string[]): string {
   const cleanLabels = (
     labels.length > 0
       ? labels
       : ["Core Principle", "Key Formula", "Application", "Final Result"]
-  ).slice(0, 5);
+  ).slice(0, 6);
+
   const colors = [
     { bg: "#EFF6FF", border: "#3B82F6", text: "#1E3A8A" },
     { bg: "#FEF9C3", border: "#EAB308", text: "#854D0E" },
     { bg: "#ECFDF5", border: "#10B981", text: "#065F46" },
     { bg: "#F5F3FF", border: "#8B5CF6", text: "#5B21B6" },
     { bg: "#FFF1F2", border: "#F43F5E", text: "#9F1239" },
+    { bg: "#ECFEFF", border: "#06B6D4", text: "#155E75" },
   ];
 
-  const rows = cleanLabels
+  const isCycleTopic =
+    /\b(cycle|water\s+cycle|carbon\s+cycle|nitrogen\s+cycle|rock\s+cycle|life\s+cycle|krebs|calvin|cell\s+cycle)\b/i.test(
+      title
+    );
+
+  if (isCycleTopic && cleanLabels.length >= 3) {
+    const cx = 320;
+    const cy = 205;
+    const rx = 188;
+    const ry = 104;
+    const n = cleanLabels.length;
+
+    const nodes = cleanLabels.map((lbl, idx) => {
+      const ang = -Math.PI / 2 + (idx * 2 * Math.PI) / n;
+      return {
+        x: cx + rx * Math.cos(ang),
+        y: cy + ry * Math.sin(ang),
+        label: lbl.slice(0, 22),
+        color: colors[idx % colors.length],
+        idx,
+      };
+    });
+
+    const arrowsSvg = nodes
+      .map((from, i) => {
+        const to = nodes[(i + 1) % n];
+        const dx = to.x - from.x;
+        const dy = to.y - from.y;
+        const dist = Math.hypot(dx, dy) || 1;
+        const ux = dx / dist;
+        const uy = dy / dist;
+        const padStart = 58;
+        const padEnd = 62;
+        const sx = from.x + ux * padStart;
+        const sy = from.y + uy * padStart;
+        const ex = to.x - ux * padEnd;
+        const ey = to.y - uy * padEnd;
+        return `<line x1="${sx.toFixed(1)}" y1="${sy.toFixed(1)}" x2="${ex.toFixed(1)}" y2="${ey.toFixed(1)}" stroke="#2563EB" stroke-width="2.4" marker-end="url(#arrCycle)"/>`;
+      })
+      .join("");
+
+    const nodesSvg = nodes
+      .map(
+        (nd) => `
+      <g>
+        <rect x="${(nd.x - 76).toFixed(1)}" y="${(nd.y - 22).toFixed(1)}" width="152" height="44" rx="12" fill="${nd.color.bg}" stroke="${nd.color.border}" stroke-width="2"/>
+        <text x="${nd.x.toFixed(1)}" y="${(nd.y + 5).toFixed(1)}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12.5" font-weight="800" fill="${nd.color.text}">${escXml(nd.label)}</text>
+      </g>`
+      )
+      .join("");
+
+    return `
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 385" width="1280" height="770">
+  <defs>
+    <marker id="arrCycle" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563EB"/>
+    </marker>
+  </defs>
+  <rect width="640" height="385" rx="16" fill="#FFFFFF"/>
+  <rect x="16" y="16" width="608" height="353" rx="14" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.4"/>
+  <text x="320" y="44" text-anchor="middle" font-family="system-ui, sans-serif" font-size="15.5" font-weight="900" fill="#0F172A">
+    ${escXml(title.slice(0, 48))}
+  </text>
+  <text x="320" y="62" text-anchor="middle" font-family="system-ui, sans-serif" font-size="10.5" font-weight="700" fill="#64748B">
+    DIRECTED CYCLE SCHEMATIC (CONTINUOUS LOOP)
+  </text>
+  <ellipse cx="${cx}" cy="${cy}" rx="${rx - 22}" ry="${ry - 16}" fill="none" stroke="#CBD5E1" stroke-width="1.2" stroke-dasharray="5 5"/>
+  ${arrowsSvg}
+  ${nodesSvg}
+  <text x="${cx}" y="${cy + 4}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" font-weight="800" fill="#475569">Continuous Cycle</text>
+</svg>`;
+  }
+
+  const outlineLabels = cleanLabels.slice(0, 5);
+  const rows = outlineLabels
     .map((lbl, idx) => {
-      const y = 78 + idx * 54;
+      const y = 84 + idx * 52;
       const c = colors[idx % colors.length];
+      const connector =
+        idx < outlineLabels.length - 1
+          ? `<line x1="72" y1="${y + 40}" x2="72" y2="${y + 52}" stroke="#94A3B8" stroke-width="2"/>`
+          : "";
       return `
       <g>
-        <rect x="44" y="${y}" width="552" height="42" rx="12" fill="${c.bg}" stroke="${c.border}" stroke-width="1.8"/>
-        <circle cx="72" cy="${y + 21}" r="12" fill="${c.border}"/>
-        <text x="72" y="${y + 25}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" font-weight="800" fill="#FFFFFF">${idx + 1}</text>
-        <text x="98" y="${y + 26}" font-family="system-ui, sans-serif" font-size="14" font-weight="800" fill="${c.text}">${escXml(lbl.slice(0, 56))}</text>
+        <rect x="44" y="${y}" width="552" height="40" rx="11" fill="${c.bg}" stroke="${c.border}" stroke-width="1.8"/>
+        <circle cx="72" cy="${y + 20}" r="11.5" fill="${c.border}"/>
+        <text x="72" y="${y + 24}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" font-weight="800" fill="#FFFFFF">${idx + 1}</text>
+        <text x="96" y="${y + 25}" font-family="system-ui, sans-serif" font-size="13.5" font-weight="800" fill="${c.text}">${escXml(lbl.slice(0, 56))}</text>
+        ${connector}
       </g>`;
     })
     .join("");
 
   return `
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 370" width="1280" height="740">
-  <rect width="640" height="370" rx="16" fill="#FFFFFF"/>
-  <rect x="16" y="16" width="608" height="338" rx="14" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.4"/>
-  <text x="320" y="52" text-anchor="middle" font-family="system-ui, sans-serif" font-size="16" font-weight="900" fill="#0F172A">
-    ${escXml(title.slice(0, 52))}
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 380" width="1280" height="760">
+  <rect width="640" height="380" rx="16" fill="#FFFFFF"/>
+  <rect x="16" y="16" width="608" height="348" rx="14" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.4"/>
+  <text x="320" y="46" text-anchor="middle" font-family="system-ui, sans-serif" font-size="15.5" font-weight="900" fill="#0F172A">
+    ${escXml(title.slice(0, 50))}
+  </text>
+  <text x="320" y="65" text-anchor="middle" font-family="system-ui, sans-serif" font-size="10.5" font-weight="700" fill="#64748B">
+    CONCEPT OUTLINE (TEXTBOOK DIAGRAM UNAVAILABLE)
   </text>
   ${rows}
 </svg>`;
@@ -768,7 +1208,10 @@ function tryBuildExactDiagramSvg(data: {
     };
   }
   if (
-    /\b(capacitor|capacitance|resistor|ohm'?s\s+law|series.*battery|parallel.*battery)\b/i.test(
+    /\b(capacitor|capacitance|resistor|resistors|ohm'?s\s+law|series.*battery|parallel.*battery|in\s+parallel|in\s+series)\b/i.test(
+      combined
+    ) &&
+    /\b(ohm|Ω|resistor|capacitor|volt|battery|circuit|current|µf|uf|farad)\b/i.test(
       combined
     )
   ) {

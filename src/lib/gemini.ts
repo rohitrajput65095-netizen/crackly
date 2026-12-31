@@ -130,6 +130,78 @@ function isModelCoolingDown(model: string): boolean {
   return true;
 }
 
+function handleStageTransportError(
+  model: string,
+  rawMsg: string
+): GeminiServiceError {
+  if (/api[_\s-]?key|401|403|permission|unauth/i.test(rawMsg)) {
+    throw new GeminiServiceError(
+      "AUTH_ERROR",
+      401,
+      "GEMINI_API_KEY invalid ya unauthorized hai."
+    );
+  }
+  const errKind = classifyGeminiTransportError(rawMsg);
+  if (
+    errKind === "transient_503" ||
+    errKind === "rate_limit" ||
+    errKind === "timeout"
+  ) {
+    markModelUnhealthy(
+      model,
+      errKind === "transient_503"
+        ? TRANSIENT_503_COOLDOWN_MS
+        : DEFAULT_COOLDOWN_MS
+    );
+    return new GeminiServiceError(
+      errKind === "rate_limit" ? "RATE_LIMITED" : "UPSTREAM_ERROR",
+      errKind === "rate_limit" ? 429 : 503,
+      formatReadableError(rawMsg)
+    );
+  }
+  if (errKind === "not_found") {
+    markModelUnhealthy(model, NOT_FOUND_COOLDOWN_MS);
+  }
+  return new GeminiServiceError(
+    "UPSTREAM_ERROR",
+    502,
+    formatReadableError(rawMsg)
+  );
+}
+
+function buildSafeVerificationNote(
+  report: ReturnType<typeof validateMathSolution>,
+  existingNote: string | null | undefined,
+  isUnbounded: boolean,
+  singularityReason: string | null
+): string | null {
+  if (isUnbounded && singularityReason) {
+    if (report.status === "failed_validation") {
+      return `Automated mathematical check flagged an inconsistency: ${report.summary}`;
+    }
+    return singularityReason;
+  }
+
+  if (report.status === "verified") {
+    return report.summary;
+  }
+
+  if (report.status === "failed_validation") {
+    return `Automated mathematical check flagged an inconsistency: ${report.summary}`;
+  }
+
+  // Q03: Never allow an unverified/needs_review solution to display an overconfident "Verified" note
+  const trimmedExisting = existingNote?.trim() ?? "";
+  if (
+    !trimmedExisting ||
+    /\b(verified|confirmed|guaranteed\s+correct)\b/i.test(trimmedExisting)
+  ) {
+    return "Needs review — automated solver could not independently verify every derivation step. Cross-check final values against NCERT.";
+  }
+
+  return `${trimmedExisting} (Needs manual review — not independently verified by symbolic solver.)`;
+}
+
 function createAiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
@@ -255,9 +327,9 @@ function buildCorrectionFeedback(
     ...warningLines,
     "STRICT CANONICAL RULES:",
     "- Maintain ONE single canonical mathematical expression per step; every consecutive equation must be 100% mathematically equivalent.",
-    "- NEVER silently change coefficients, signs, exponents, variables, or trig identities (e.g. (10 cos θ)(8 sin θ) = 80 sin θ cos θ = 40 sin(2θ); NEVER write 40 sin θ cos θ = 20 sin(2θ)).",
-    "- Smartboard equations (mathLatex), written explanation (explanation / beat.text), subtitles (beat.speech), and narration (speech / voiceScript) MUST all use the EXACT same canonical equations and coefficients.",
-    "- Verify 1st and 2nd derivatives directly from the canonical expression (e.g. 80 cos(2θ) and -160 sin(2θ)) and substitute your final answer back into the ORIGINAL problem.",
+    "- NEVER silently change coefficients, signs, exponents, variables, stationary points, or trig identities (e.g. (10 cos θ)(8 sin θ) = 80 sin θ cos θ = 40 sin(2θ); NEVER state a² = 12 or a = 2√3 when S'(a) = 0 gives a² = 4 => a = 2).",
+    "- Smartboard equations (mathLatex), written explanation (explanation / beat.text), subtitles (beat.speech), and narration (speech / voiceScript) MUST all use the EXACT same canonical equations and numerical values.",
+    "- Verify 1st and 2nd derivatives directly from the canonical expression and substitute your final answer back into the ORIGINAL problem.",
   ].join("\n");
 }
 
@@ -295,7 +367,7 @@ function buildProblemGuardPromptBlock(guard: ProblemGuardResult): string {
     "MANDATORY RULES FOR EVERY STEP, WRAP-UP, AND FINAL ANSWER:",
     "- NEVER fabricate or claim a finite maximum value. NEVER claim that a stationary point with second derivative > 0 is a maximum.",
     "- Derive the exact tangent equation, exact intercepts A and B, and exact Area(a) function step-by-step without altering any coefficient, sign, or denominator.",
-    "- Check A'(a) = 0 and A''(a) honestly: if A''(a) > 0 at a stationary point, state clearly that it gives the LOCAL MINIMUM area (NOT maximum).",
+    "- Check A'(a) = 0 and A''(a) honestly: if A''(a) > 0 at a stationary point, state clearly that it gives the LOCAL MINIMUM area (NOT maximum), and keep spoken narration 100% consistent with the board derivation.",
     "- Explicitly prove WHY no finite maximum exists on the given domain (horizontal tangent f'(a) -> 0 causing division by zero and/or Area(a) -> +infinity as |a| -> infinity).",
     "- Set finalAnswer to null, workedExample to null, visualSpec to null, and needsDiagram to false.",
   ].join("\n");
@@ -670,14 +742,13 @@ function classifyLessonPacing(
       topic
     );
 
-  const isDeepTopic =
-    isProblem
-      ? topic.length > 900 || explicitProblemDeepKeyword
-      : isFormulaSheet ||
-        topic.length > 140 ||
-        /\b(derive|derivation|prove|proof|numerical|block[\s-]+on[\s-]+block|integration by parts|partial fraction|linear programming|lpp|nernst|kirchhoff|krebs|calvin|lens maker|wheatstone|gauss|ampere|biot|faraday|ac generator|transformer|meiosis|transcription|translation|replication|masterclass)\b/i.test(
-          topic
-        );
+  const isDeepTopic = isProblem
+    ? topic.length > 900 || explicitProblemDeepKeyword
+    : isFormulaSheet ||
+      topic.length > 140 ||
+      /\b(derive|derivation|prove|proof|numerical|block[\s-]+on[\s-]+block|integration by parts|partial fraction|linear programming|lpp|nernst|kirchhoff|krebs|calvin|lens maker|wheatstone|gauss|ampere|biot|faraday|ac generator|transformer|meiosis|transcription|translation|replication|masterclass)\b/i.test(
+        topic
+      );
 
   const isQuickTopic =
     !isProblem &&
@@ -691,8 +762,10 @@ function classifyLessonPacing(
       topic
     );
 
-  if (isDeepTopic) return getPacingConfigForTier("deep", isProblem, isFormulaSheet);
-  if (isQuickTopic) return getPacingConfigForTier("quick", isProblem, isFormulaSheet);
+  if (isDeepTopic)
+    return getPacingConfigForTier("deep", isProblem, isFormulaSheet);
+  if (isQuickTopic)
+    return getPacingConfigForTier("quick", isProblem, isFormulaSheet);
   return getPacingConfigForTier("standard", isProblem, isFormulaSheet);
 }
 
@@ -780,7 +853,7 @@ function buildLessonSystemInstruction(
         "- Set mode='problem', workedExample=null.",
         "- Copy exact question into 'problemStatement' (wrap math in $...$). Fill 'givenData' and a crisp 1-2 sentence 'conceptIntuition'.",
         "- Do NOT skip intermediate arithmetic, LCM, or fraction simplification inside 'mathLatex' before the final value.",
-        "- STEP-TO-STEP FORMULA CONTINUITY & EXTREMUM PROOF (MANDATORY): Every step MUST substitute the EXACT expression derived in the previous step. NEVER invent a new formula, alter a denominator, or contradict a previous step. For ANY bounded calculus optimization (max/min) problem, NEVER stop at f'(c) = 0: explicitly compute and evaluate the Second Derivative Test (e.g. \\frac{d^2 A}{dx^2} or f''(c), showing < 0 => local maximum or > 0 => local minimum) OR the First Derivative Sign-Change Test inside 'mathLatex' and 'explanation', and state the exact same verified maximum/minimum conclusion in 'finalAnswer', 'verificationNote', and 'examNotes.examAnswer'.",
+        "- STEP-TO-STEP FORMULA CONTINUITY & EXTREMUM PROOF (MANDATORY): Every step MUST substitute the EXACT expression derived in the previous step. NEVER invent a new formula, alter a denominator, or contradict a previous step. Spoken narration ('speech' / 'voiceScript') MUST quote the EXACT same numbers and stationary points as 'mathLatex'. For ANY bounded calculus optimization (max/min) problem, NEVER stop at f'(c) = 0: explicitly compute and evaluate the Second Derivative Test (e.g. \\frac{d^2 A}{dx^2} or f''(c), showing < 0 => local maximum or > 0 => local minimum) OR the First Derivative Sign-Change Test inside 'mathLatex' and 'explanation', and state the exact same verified maximum/minimum conclusion in 'finalAnswer', 'verificationNote', and 'examNotes.examAnswer'.",
         "- VISUALS & DIAGRAM LABELS: LPP -> visualSpec.type='linear_program' (never function_plot). Area between 2 curves -> function_plot with expression & secondExpression + shadeFrom/shadeTo + keyPoints. Trig pi-bounds -> xPiTicks=true. For bounded geometry/vector/3D/coordinate problems where visualSpec is null (e.g. 3D skew lines shortest distance, cylinders, cones, spheres), set needsDiagram=true, provide a 2-4 word English diagramSearchQuery, populate 3-6 geometrically accurate 'diagramLabels' naming the actual objects in the problem (e.g. Skew Line L1, Skew Line L2, Common Perpendicular / Shortest Distance d), and align 'diagramFocus' with those labels.",
         "- STRICT SEPARATION: Keep 'explanation' to 1-2 short plain sentences (NEVER put \\\\begin{aligned} or multi-line derivations inside 'explanation'!). Put ALL vertical derivations ONLY in 'mathLatex' using \\\\begin{aligned}...\\\\end{aligned} (NO $ or $$).",
         "- Wrap inline math in $...$ in all other text fields. Fill concise 'whyThisStep', 'realLifeExample' (1-line tip), 'verificationNote', 2 'commonMistakes', and 1-2 MCQs in 'quickChecks'.",
@@ -1014,7 +1087,7 @@ function repairLatexControlChars(text: string): string {
     .replace(/\r(ight|ho|oot)/g, "\\r$1")
     .replace(/\x08(eta|inom|ig|egin|ar|oldsymbol)/g, "\\b$1")
     .replace(
-      /(?<!\\)\\\\(begin|end|d?t?frac|sqrt|int|sum|lim|left|right|cdot|times|Rightarrow|rightarrow|text|mathrm)/g,
+      /(?<!\\)\\\\(begin|end|d?t?frac|sqrt|int|sum|lim|left|right|cdot|times|Rightarrow|rightarrow|xrightarrow|xleftarrow|rightleftharpoons|text|mathrm)/g,
       "\\$1"
     )
     .replace(/<->/g, "↔")
@@ -1044,7 +1117,7 @@ const MATH_ENV_BLOCK_RE =
   /(?:\$\$?\s*)?\\begin\{(aligned|align\*?|gather\*?|cases|pmatrix|bmatrix|vmatrix|matrix)\}([\s\S]*?)\\end\{\1\}(?:\s*\$\$?)?/g;
 
 const UNWRAPPED_LATEX_CMD_RE =
-  /\\(?:d?t?frac|sqrt|int|iint|oint|sum|prod|lim|left|right|big|Big|bigg|Bigg|alpha|beta|gamma|Gamma|delta|Delta|epsilon|varepsilon|zeta|eta|theta|vartheta|Theta|iota|kappa|lambda|Lambda|mu|nu|xi|Xi|pi|varpi|Pi|rho|varrho|sigma|varsigma|Sigma|tau|upsilon|Upsilon|phi|varphi|Phi|chi|psi|Psi|omega|Omega|infty|partial|nabla|hbar|ell|times|cdot|div|pm|mp|le|leq|ge|geq|neq|approx|equiv|propto|sim|simeq|cong|perp|parallel|angle|triangle|circ|degree|in|notin|subset|subseteq|cup|cap|forall|exists|rightarrow|Rightarrow|leftarrow|Leftarrow|leftrightarrow|Leftrightarrow|to|mapsto|implies|iff|therefore|because|sin|cos|tan|sec|csc|cosec|cot|arcsin|arccos|arctan|sinh|cosh|tanh|log|ln|exp|det|max|min|text|mathrm|mathbf|mathit|mathbb|mathcal|boldsymbol|operatorname|vec|hat|widehat|bar|overline|underline|tilde|widetilde|dot|ddot|binom|dots|ldots|cdots)(?![a-zA-Z])/;
+  /\\(?:d?t?frac|sqrt|int|iint|oint|sum|prod|lim|left|right|big|Big|bigg|Bigg|alpha|beta|gamma|Gamma|delta|Delta|epsilon|varepsilon|zeta|eta|theta|vartheta|Theta|iota|kappa|lambda|Lambda|mu|nu|xi|Xi|pi|varpi|Pi|rho|varrho|sigma|varsigma|Sigma|tau|upsilon|Upsilon|phi|varphi|Phi|chi|psi|Psi|omega|Omega|infty|partial|nabla|hbar|ell|times|cdot|div|pm|mp|le|leq|ge|geq|neq|approx|equiv|propto|sim|simeq|cong|perp|parallel|angle|triangle|circ|degree|in|notin|subset|subseteq|cup|cap|forall|exists|xrightarrow|xleftarrow|rightleftharpoons|leftharpoons|leftrightarrows|rightarrow|Rightarrow|leftarrow|Leftarrow|leftrightarrow|Leftrightarrow|to|mapsto|implies|iff|therefore|because|sin|cos|tan|sec|csc|cosec|cot|arcsin|arccos|arctan|sinh|cosh|tanh|log|ln|exp|det|max|min|text|mathrm|mathbf|mathit|mathbb|mathcal|boldsymbol|operatorname|vec|hat|widehat|bar|overline|underline|tilde|widetilde|dot|ddot|binom|dots|ldots|cdots)(?![a-zA-Z])/;
 
 function balanceSpanDelimiters(
   seg: string,
@@ -2610,21 +2683,7 @@ export async function generateLessonRoadmapWithGemini(
       console.warn(
         `[roadmap] ${model} FAIL (${Date.now() - started}ms): ${rawMsg.slice(0, 180)}`
       );
-      if (/api[_\s-]?key|401|403|permission|unauth/i.test(rawMsg)) {
-        throw new GeminiServiceError(
-          "AUTH_ERROR",
-          401,
-          "GEMINI_API_KEY invalid ya unauthorized hai."
-        );
-      }
-      if (/503|429|quota|rate limit|TIMEOUT:/i.test(rawMsg)) {
-        markModelUnhealthy(model);
-      }
-      lastError = new GeminiServiceError(
-        /429|quota|rate limit/i.test(rawMsg) ? "RATE_LIMITED" : "UPSTREAM_ERROR",
-        /429|quota|rate limit/i.test(rawMsg) ? 429 : 503,
-        formatReadableError(rawMsg)
-      );
+      lastError = handleStageTransportError(model, rawMsg);
     }
   }
 
@@ -2655,8 +2714,6 @@ export async function generateLessonStepWithGemini(
     language: req.language,
   });
   const guardBlock = buildProblemGuardPromptBlock(guard);
-  const isUnbounded =
-    guard.initialVerificationStatus === "unbounded_or_ill_posed";
 
   const teacherVoice =
     req.teacherId === "aarav"
@@ -2690,7 +2747,7 @@ export async function generateLessonStepWithGemini(
     ...(isProblem && isMath
       ? [
           GEOMETRY_OPTIMIZATION_PROTOCOL,
-          "CANONICAL EQUATION & SYNC LOCK (MANDATORY): Maintain ONE canonical mathematical expression per step. Verify consecutive equations are 100% equivalent before returning JSON. NEVER silently change coefficients, signs, exponents, variables, denominators, or trig identities (e.g. Area = (10 cos θ)(8 sin θ) = 80 sin θ cos θ = 40 sin(2θ), 1st derivative = 80 cos(2θ), 2nd derivative = -160 sin(2θ); NEVER emit 40 sin θ cos θ = 20 sin(2θ)). Double-check 2nd derivative sign: > 0 is ALWAYS local MINIMUM, < 0 is local MAXIMUM. Smartboard mathLatex, explanation, beat.text, beat.speech, and voiceScript MUST all use the exact same canonical equations.",
+          "CANONICAL EQUATION & SYNC LOCK (MANDATORY): Maintain ONE canonical mathematical expression per step. Verify consecutive equations are 100% equivalent before returning JSON. NEVER silently change coefficients, signs, exponents, variables, denominators, stationary points, or trig identities (e.g. Area = (10 cos θ)(8 sin θ) = 80 sin θ cos θ = 40 sin(2θ); NEVER speak a² = 12 or a = 2√3 when S'(a) = 0 gives a = 2). Double-check 2nd derivative sign: > 0 is ALWAYS local MINIMUM, < 0 is local MAXIMUM. Smartboard mathLatex, explanation, beat.text, beat.speech, and voiceScript MUST all use the exact same canonical equations and numerical values.",
         ]
       : []),
     guardBlock,
@@ -2790,7 +2847,9 @@ export async function generateLessonStepWithGemini(
         req.language
       );
 
-      if (isProblem && isMath && !isUnbounded) {
+      // Q02 + Q03: Run step-level mathematical & narration consistency gate for ALL math problems
+      // (including unbounded/optimization cases so narration drift like a^2 = 12 / a = 2√3 is caught)
+      if (isProblem && isMath) {
         const collectStepPayload = (s: LessonStep) => {
           const stepLatex = [
             s.mathLatex ?? "",
@@ -2916,21 +2975,7 @@ export async function generateLessonStepWithGemini(
       console.warn(
         `[step ${req.stepNumber}] ${model} FAIL (${Date.now() - started}ms): ${rawMsg.slice(0, 180)}`
       );
-      if (/api[_\s-]?key|401|403|permission|unauth/i.test(rawMsg)) {
-        throw new GeminiServiceError(
-          "AUTH_ERROR",
-          401,
-          "GEMINI_API_KEY invalid ya unauthorized hai."
-        );
-      }
-      if (/503|429|quota|rate limit|TIMEOUT:/i.test(rawMsg)) {
-        markModelUnhealthy(model);
-      }
-      lastError = new GeminiServiceError(
-        /429|quota|rate limit/i.test(rawMsg) ? "RATE_LIMITED" : "UPSTREAM_ERROR",
-        /429|quota|rate limit/i.test(rawMsg) ? 429 : 503,
-        formatReadableError(rawMsg)
-      );
+      lastError = handleStageTransportError(model, rawMsg);
     }
   }
 
@@ -3122,7 +3167,7 @@ export async function generateLessonWrapupWithGemini(
       };
 
       let finalWrapup: LessonWrapup = sanitizedWrapup;
-      if (isProblem && isMath && !isUnbounded) {
+      if (isProblem && isMath) {
         const buildWrapupNarrations = (item: LessonWrapup) => [
           item.verificationNote ?? "",
           ...item.recapRows.map(
@@ -3130,9 +3175,13 @@ export async function generateLessonWrapupWithGemini(
               r.concept + " " + r.keyPoint + " " + (r.formulaOrExample ?? "")
           ),
         ];
+        const claimedForCheck = isUnbounded
+          ? (sanitizedWrapup.verificationNote ?? null)
+          : finalWrapup.finalAnswer;
+
         let report = validateMathSolution({
           problemText: req.topic,
-          claimedFinalAnswer: finalWrapup.finalAnswer,
+          claimedFinalAnswer: claimedForCheck,
           stepMathLatex: req.stepMathLatex ?? [],
           stepText: req.stepHeadings,
           stepNarrations: buildWrapupNarrations(finalWrapup),
@@ -3145,6 +3194,7 @@ export async function generateLessonWrapupWithGemini(
           claimedFinalAnswer: finalWrapup.finalAnswer ?? null,
         });
         report = mergeGeometryValidationReport(report, geoReport);
+
         if (report.status === "failed_validation") {
           console.warn(
             "[wrapup-math-qa] " +
@@ -3180,11 +3230,15 @@ export async function generateLessonWrapupWithGemini(
                 const rw = retryParsed.data;
                 const retryWrapup: LessonWrapup = {
                   ...finalWrapup,
-                  finalAnswer: isProblem
-                    ? sanitizeFinalAnswer(rw.finalAnswer)
-                    : null,
+                  finalAnswer:
+                    isProblem && !isUnbounded
+                      ? sanitizeFinalAnswer(rw.finalAnswer)
+                      : null,
                   verificationNote: isProblem
-                    ? cleanOptionalProse(rw.verificationNote)
+                    ? isUnbounded
+                      ? (guard.singularityReason ??
+                        cleanOptionalProse(rw.verificationNote))
+                      : cleanOptionalProse(rw.verificationNote)
                     : null,
                   recapRows: (rw.recapRows ?? []).map((row) => ({
                     concept: cleanProseText(row.concept),
@@ -3194,7 +3248,9 @@ export async function generateLessonWrapupWithGemini(
                 };
                 report = validateMathSolution({
                   problemText: req.topic,
-                  claimedFinalAnswer: retryWrapup.finalAnswer,
+                  claimedFinalAnswer: isUnbounded
+                    ? (retryWrapup.verificationNote ?? null)
+                    : retryWrapup.finalAnswer,
                   stepMathLatex: req.stepMathLatex ?? [],
                   stepText: req.stepHeadings,
                   stepNarrations: buildWrapupNarrations(retryWrapup),
@@ -3211,7 +3267,10 @@ export async function generateLessonWrapupWithGemini(
               }
             }
           } catch (retryErr) {
-            if (retryErr instanceof GeminiServiceError && retryErr.status === 499) {
+            if (
+              retryErr instanceof GeminiServiceError &&
+              retryErr.status === 499
+            ) {
               throw retryErr;
             }
             console.warn(
@@ -3223,13 +3282,12 @@ export async function generateLessonWrapupWithGemini(
         finalWrapup = {
           ...finalWrapup,
           mathVerification: report,
-          verificationNote:
-            report.status === "verified"
-              ? report.summary
-              : report.status === "failed_validation"
-                ? "Automated mathematical check flagged an inconsistency: " +
-                  report.summary
-                : finalWrapup.verificationNote || report.summary,
+          verificationNote: buildSafeVerificationNote(
+            report,
+            finalWrapup.verificationNote,
+            isUnbounded,
+            guard.singularityReason
+          ),
         };
       }
 
@@ -3243,21 +3301,7 @@ export async function generateLessonWrapupWithGemini(
       console.warn(
         `[wrapup] ${model} FAIL (${Date.now() - started}ms): ${rawMsg.slice(0, 180)}`
       );
-      if (/api[_\s-]?key|401|403|permission|unauth/i.test(rawMsg)) {
-        throw new GeminiServiceError(
-          "AUTH_ERROR",
-          401,
-          "GEMINI_API_KEY invalid ya unauthorized hai."
-        );
-      }
-      if (/503|429|quota|rate limit|TIMEOUT:/i.test(rawMsg)) {
-        markModelUnhealthy(model);
-      }
-      lastError = new GeminiServiceError(
-        /429|quota|rate limit/i.test(rawMsg) ? "RATE_LIMITED" : "UPSTREAM_ERROR",
-        /429|quota|rate limit/i.test(rawMsg) ? 429 : 503,
-        formatReadableError(rawMsg)
-      );
+      lastError = handleStageTransportError(model, rawMsg);
     }
   }
 
@@ -3282,7 +3326,8 @@ function logTeachJsonParseFailure(
   finishReason: unknown,
   parseErr: unknown
 ): void {
-  const message = parseErr instanceof Error ? parseErr.message : String(parseErr);
+  const message =
+    parseErr instanceof Error ? parseErr.message : String(parseErr);
   const positionMatch = message.match(/\bposition\s+(\d+)/i);
   const errorPosition = positionMatch ? Number(positionMatch[1]) : null;
   let snippetStart =
@@ -3293,7 +3338,10 @@ function logTeachJsonParseFailure(
       : Math.min(rawText.length, errorPosition + 60);
 
   if (errorPosition !== null && snippetEnd - snippetStart < 120) {
-    snippetStart = Math.max(0, Math.min(rawText.length - 120, errorPosition - 60));
+    snippetStart = Math.max(
+      0,
+      Math.min(rawText.length - 120, errorPosition - 60)
+    );
     snippetEnd = Math.min(rawText.length, snippetStart + 120);
   }
 
@@ -3351,7 +3399,7 @@ export async function generateLessonWithGemini(
 
     try {
       const promptText = isProblem
-        ? `Solve clearly & accurately in ${req.language}. ${hinglishReminder}${pacing.promptHint} Keep 'explanation' to 1-2 short plain sentences (put ALL \\begin{aligned} math and full intermediate simplification ONLY inside 'mathLatex'). Maintain strict formula continuity across every step. Include priorityTag on every step and verificationNote:\n\n${req.topic}`
+        ? `Solve clearly & accurately in ${req.language}. ${hinglishReminder}${pacing.promptHint} Keep 'explanation' to 1-2 short plain sentences (put ALL \\begin{aligned} math and full intermediate simplification ONLY inside 'mathLatex'). Maintain strict formula continuity across every step and keep spoken narration 100% consistent with board equations. Include priorityTag on every step and verificationNote:\n\n${req.topic}`
         : isFormulaSheet
           ? `Create a COMPLETE, ACCURATE Class ${req.classLevel} (${req.subject}) NCERT reference/formula sheet for "${req.topic}" strictly in ${req.language}. ${hinglishReminder}${pacing.promptHint} Cover EVERY standard formula, identity, property, or reaction in 4-5 well-organized category steps with ZERO repetition and verified signs/domains. Put grouped formulas in 'mathLatex' and wrap all inline math in $...$.`
           : `Teach "${req.topic}" for Class ${req.classLevel} (${req.subject}) strictly in ${req.language} in ${pacing.stepRange} well-paced steps (${pacing.durationLabel}) with **bold NCERT keywords** and accurate examNotes. ${hinglishReminder}${pacing.promptHint} ${
@@ -3432,7 +3480,8 @@ export async function generateLessonWithGemini(
         guard
       );
 
-      if (isProblem && isMath && !isUnbounded) {
+      // Q02 + Q03: Validate ALL math problems (including unbounded optimization) for derivation/narration drift
+      if (isProblem && isMath) {
         const collectFullPayload = (lp: LessonPlan) => ({
           stepLatex: lp.steps
             .flatMap((s) => [
@@ -3458,9 +3507,13 @@ export async function generateLessonWithGemini(
         });
 
         const initial = collectFullPayload(finalLesson);
+        const claimedForCheck = isUnbounded
+          ? (finalLesson.verificationNote ?? null)
+          : finalLesson.finalAnswer;
+
         let report = validateMathSolution({
           problemText: req.topic,
-          claimedFinalAnswer: finalLesson.finalAnswer,
+          claimedFinalAnswer: claimedForCheck,
           stepMathLatex: initial.stepLatex,
           stepText: initial.stepHeadings,
           stepNarrations: initial.stepNarrations,
@@ -3474,13 +3527,21 @@ export async function generateLessonWithGemini(
         });
         report = mergeGeometryValidationReport(report, geoReport);
 
-        const proofAudit = auditOptimizationExtremumProof({
-          problemText: req.topic,
-          stepMathLatex: initial.stepLatex,
-          stepNarrations: initial.stepNarrations,
-          finalAnswer: finalLesson.finalAnswer,
-          examAnswer: finalLesson.examNotes.examAnswer,
-        });
+        const proofAudit = !isUnbounded
+          ? auditOptimizationExtremumProof({
+              problemText: req.topic,
+              stepMathLatex: initial.stepLatex,
+              stepNarrations: initial.stepNarrations,
+              finalAnswer: finalLesson.finalAnswer,
+              examAnswer: finalLesson.examNotes.examAnswer,
+            })
+          : {
+              applicable: false,
+              passed: true,
+              reason: null,
+              correctionPrompt: null,
+            };
+
         const needsProofRetry =
           report.status !== "failed_validation" &&
           proofAudit.applicable &&
@@ -3553,7 +3614,9 @@ export async function generateLessonWithGemini(
                   const retriedPayload = collectFullPayload(retriedLesson);
                   const retriedMathReport = validateMathSolution({
                     problemText: req.topic,
-                    claimedFinalAnswer: retriedLesson.finalAnswer,
+                    claimedFinalAnswer: isUnbounded
+                      ? (retriedLesson.verificationNote ?? null)
+                      : retriedLesson.finalAnswer,
                     stepMathLatex: retriedPayload.stepLatex,
                     stepText: retriedPayload.stepHeadings,
                     stepNarrations: retriedPayload.stepNarrations,
@@ -3570,7 +3633,6 @@ export async function generateLessonWithGemini(
                     retriedGeoReport
                   );
 
-                  // Never overwrite a mathematically valid lesson if a proof-retry failed math validation
                   if (
                     !needsProofRetry ||
                     mergedRetriedReport.status !== "failed_validation"
@@ -3582,7 +3644,10 @@ export async function generateLessonWithGemini(
               }
             }
           } catch (retryErr) {
-            if (retryErr instanceof GeminiServiceError && retryErr.status === 499) {
+            if (
+              retryErr instanceof GeminiServiceError &&
+              retryErr.status === 499
+            ) {
               throw retryErr;
             }
             console.warn(
@@ -3595,10 +3660,12 @@ export async function generateLessonWithGemini(
         finalLesson = {
           ...finalLesson,
           mathVerification: report,
-          verificationNote:
-            report.status === "verified"
-              ? report.summary
-              : finalLesson.verificationNote || report.summary,
+          verificationNote: buildSafeVerificationNote(
+            report,
+            finalLesson.verificationNote,
+            isUnbounded,
+            guard.singularityReason
+          ),
         };
       }
 
@@ -3633,40 +3700,7 @@ export async function generateLessonWithGemini(
         `[teach] ${model} FAIL (${Date.now() - started}ms): ${rawMsg.slice(0, 220)}`
       );
 
-      if (/api[_\s-]?key|401|403|permission|unauth/i.test(rawMsg)) {
-        throw new GeminiServiceError(
-          "AUTH_ERROR",
-          401,
-          "GEMINI_API_KEY invalid ya unauthorized hai."
-        );
-      }
-      const errKind = classifyGeminiTransportError(rawMsg);
-      if (
-        errKind === "transient_503" ||
-        errKind === "rate_limit" ||
-        errKind === "timeout"
-      ) {
-        markModelUnhealthy(
-          model,
-          errKind === "transient_503"
-            ? TRANSIENT_503_COOLDOWN_MS
-            : DEFAULT_COOLDOWN_MS
-        );
-        lastError = new GeminiServiceError(
-          errKind === "rate_limit" ? "RATE_LIMITED" : "UPSTREAM_ERROR",
-          errKind === "rate_limit" ? 429 : 503,
-          formatReadableError(rawMsg)
-        );
-        continue;
-      }
-      if (errKind === "not_found") {
-        markModelUnhealthy(model, NOT_FOUND_COOLDOWN_MS);
-      }
-      lastError = new GeminiServiceError(
-        "UPSTREAM_ERROR",
-        502,
-        formatReadableError(rawMsg)
-      );
+      lastError = handleStageTransportError(model, rawMsg);
     }
   }
 
@@ -3905,21 +3939,7 @@ export async function answerStepDoubtWithGemini(
     } catch (err) {
       const rawMsg = err instanceof Error ? err.message : String(err);
       console.warn(`[doubt] ${model} FAIL: ${rawMsg.slice(0, 180)}`);
-      if (/api[_\s-]?key|401|403|permission|unauth/i.test(rawMsg)) {
-        throw new GeminiServiceError(
-          "AUTH_ERROR",
-          401,
-          "GEMINI_API_KEY invalid ya unauthorized hai."
-        );
-      }
-      if (/503|429|quota|rate limit|TIMEOUT:/i.test(rawMsg)) {
-        markModelUnhealthy(model);
-      }
-      lastError = new GeminiServiceError(
-        /429|quota|rate limit/i.test(rawMsg) ? "RATE_LIMITED" : "UPSTREAM_ERROR",
-        /429|quota|rate limit/i.test(rawMsg) ? 429 : 502,
-        formatReadableError(rawMsg)
-      );
+      lastError = handleStageTransportError(model, rawMsg);
     }
   }
 

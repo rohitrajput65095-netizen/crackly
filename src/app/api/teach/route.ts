@@ -51,11 +51,12 @@ type GuardedResponse<T> = T & {
   contractMeta?: TeachContractMeta;
 };
 
+// Bounded strictly beneath maxDuration = 60s with >= 6s buffer for JSON/cold-start overhead
 const STAGE_HARD_TIMEOUT_MS: Record<TeachStageName, number> = {
-  roadmap: 28_000,
-  step: 36_000,
-  wrapup: 34_000,
-  full: 58_000,
+  roadmap: 26_000,
+  step: 34_000,
+  wrapup: 32_000,
+  full: 54_000,
 };
 
 function normalizeLanguage(raw: unknown): ContractLanguageMode {
@@ -80,6 +81,63 @@ function normalizeClassLevel(raw: unknown): number {
     }
   }
   return 10;
+}
+
+function extractExplicitClassFromPrompt(raw: string): number | null {
+  const text = raw.trim();
+  if (!text) return null;
+
+  const patterns = [
+    /\b(?:class|grade|std\.?|standard|kaksha)\s*[-:]?\s*(1[0-2]|[1-9])(?:st|nd|rd|th)?\b/i,
+    /कक्षा\s*[-:]?\s*(1[0-2]|[1-9])\b/i,
+    /\b(1[0-2]|[1-9])(?:st|nd|rd|th)\s+(?:class|grade|std\.?|board|cbse|ncert|physics|chemistry|biology|maths?|mathematics|science|economics|accountancy|history|geography|english|hindi|evs)\b/i,
+  ];
+
+  for (const re of patterns) {
+    const m = re.exec(text);
+    if (m) {
+      const parsed = Number(m[1]);
+      if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 12) {
+        return parsed;
+      }
+    }
+  }
+  return null;
+}
+
+function extractExplicitSubjectFromPrompt(raw: string): string | null {
+  const text = raw.trim();
+  if (!text) return null;
+
+  const lead = text.slice(0, 64);
+  const hasExplicitHeaderCue =
+    /\b(?:class|grade|std\.?|kaksha)\s*(?:1[0-2]|[1-9])\b|^\s*[A-Za-z ]{3,22}:/i.test(
+      lead
+    );
+  if (!hasExplicitHeaderCue) return null;
+
+  const subjectAliases: Array<[RegExp, string]> = [
+    [/\bphysics\b/i, "Physics"],
+    [/\bchemistry\b/i, "Chemistry"],
+    [/\b(?:biology|zoology|botany)\b/i, "Biology"],
+    [/\b(?:mathematics|maths|math)\b/i, "Mathematics"],
+    [/\b(?:computer\s+science|cs|python|informatics)\b/i, "Computer Science"],
+    [/\b(?:economics|eco)\b/i, "Economics"],
+    [/\b(?:accountancy|accounts)\b/i, "Accountancy"],
+    [/\bbusiness\s+studies\b/i, "Business Studies"],
+    [/\bgeography\b/i, "Geography"],
+    [/\bhistory\b/i, "History"],
+    [/\b(?:civics|political\s+science)\b/i, "Political Science"],
+    [/\b(?:evs|environmental\s+studies)\b/i, "EVS"],
+    [/\bscience\b/i, "Science"],
+    [/\benglish\b/i, "English"],
+    [/\bhindi\b/i, "Hindi"],
+  ];
+
+  for (const [re, canonical] of subjectAliases) {
+    if (re.test(lead)) return canonical;
+  }
+  return null;
 }
 
 function pickFirstString(
@@ -109,11 +167,17 @@ function buildContractMeta(data: unknown): TeachContractMeta | null {
   ]);
   if (!prompt) return null;
 
+  const explicitClass = extractExplicitClassFromPrompt(prompt);
+  const explicitSubject = extractExplicitSubjectFromPrompt(prompt);
+
   const subject =
-    pickFirstString(record, ["subject", "subjectName"]) || "General";
-  const classLevel = normalizeClassLevel(
-    record.classLevel ?? record.grade ?? record.studentClass ?? record.classNum
-  );
+    explicitSubject ??
+    (pickFirstString(record, ["subject", "subjectName"]) || "General");
+  const classLevel =
+    explicitClass ??
+    normalizeClassLevel(
+      record.classLevel ?? record.grade ?? record.studentClass ?? record.classNum
+    );
   const language = normalizeLanguage(
     record.language ?? record.languageMode ?? record.lang
   );
@@ -144,7 +208,8 @@ function buildContractMeta(data: unknown): TeachContractMeta | null {
 function buildHeaders(
   stage: TeachStageName,
   startedAt: number,
-  contractMeta?: TeachContractMeta | null
+  contractMeta?: TeachContractMeta | null,
+  model?: string | null
 ): HeadersInit {
   const headers: Record<string, string> = {
     "Cache-Control": "no-store, max-age=0",
@@ -152,7 +217,14 @@ function buildHeaders(
     "X-Crackly-Duration-Ms": String(Date.now() - startedAt),
   };
 
+  if (model) {
+    headers["X-Crackly-Model"] = model;
+  }
+
   if (contractMeta) {
+    headers["X-Crackly-Class-Level"] = String(
+      contractMeta.problemSpec.classLevel
+    );
     headers["X-Crackly-Problem-Type"] = contractMeta.problemSpec.problemType;
     headers["X-Crackly-Verification-Status"] = contractMeta.verificationStatus;
     headers["X-Crackly-Visual-Allowed"] = contractMeta.visualGate.allowed
@@ -191,16 +263,16 @@ function withRouteTimeout<T>(
     };
 
     const onAbort = () => {
-  cleanup();
-  controller.abort();
-  reject(
-    new GeminiServiceError(
-      "UPSTREAM_ERROR",
-      499,
-      "Request cancel kar di gayi."
-    )
-  );
-};
+      cleanup();
+      controller.abort();
+      reject(
+        new GeminiServiceError(
+          "UPSTREAM_ERROR",
+          499,
+          "Request cancel kar di gayi."
+        )
+      );
+    };
 
     const timer = setTimeout(() => {
       cleanup();
@@ -308,11 +380,19 @@ export async function POST(req: Request) {
       return formatValidationError(parsed.error.issues, "step", startedAt);
     }
 
-    const contractMeta = buildContractMeta(parsed.data);
+    const explicitClass = extractExplicitClassFromPrompt(parsed.data.topic);
+    const explicitSubject = extractExplicitSubjectFromPrompt(parsed.data.topic);
+    const resolvedData = {
+      ...parsed.data,
+      classLevel: explicitClass ?? parsed.data.classLevel,
+      subject: explicitSubject ?? parsed.data.subject,
+    };
+
+    const contractMeta = buildContractMeta(resolvedData);
 
     try {
       const { step, model } = await withRouteTimeout(
-        (signal) => generateLessonStepWithGemini(parsed.data, signal),
+        (signal) => generateLessonStepWithGemini(resolvedData, signal),
         STAGE_HARD_TIMEOUT_MS.step,
         "step",
         req.signal
@@ -326,7 +406,7 @@ export async function POST(req: Request) {
         ...(contractMeta ? { contractMeta } : {}),
       };
       return NextResponse.json(payload, {
-        headers: buildHeaders("step", startedAt, contractMeta),
+        headers: buildHeaders("step", startedAt, contractMeta, model),
       });
     } catch (err) {
       return formatErrorResponse(err, "step", startedAt, contractMeta);
@@ -340,11 +420,19 @@ export async function POST(req: Request) {
       return formatValidationError(parsed.error.issues, "wrapup", startedAt);
     }
 
-    const contractMeta = buildContractMeta(parsed.data);
+    const explicitClass = extractExplicitClassFromPrompt(parsed.data.topic);
+    const explicitSubject = extractExplicitSubjectFromPrompt(parsed.data.topic);
+    const resolvedData = {
+      ...parsed.data,
+      classLevel: explicitClass ?? parsed.data.classLevel,
+      subject: explicitSubject ?? parsed.data.subject,
+    };
+
+    const contractMeta = buildContractMeta(resolvedData);
 
     try {
       const { wrapup, model } = await withRouteTimeout(
-        (signal) => generateLessonWrapupWithGemini(parsed.data, signal),
+        (signal) => generateLessonWrapupWithGemini(resolvedData, signal),
         STAGE_HARD_TIMEOUT_MS.wrapup,
         "wrapup",
         req.signal
@@ -358,7 +446,7 @@ export async function POST(req: Request) {
         ...(contractMeta ? { contractMeta } : {}),
       };
       return NextResponse.json(payload, {
-        headers: buildHeaders("wrapup", startedAt, contractMeta),
+        headers: buildHeaders("wrapup", startedAt, contractMeta, model),
       });
     } catch (err) {
       return formatErrorResponse(err, "wrapup", startedAt, contractMeta);
@@ -375,12 +463,20 @@ export async function POST(req: Request) {
     );
   }
 
-  const contractMeta = buildContractMeta(parsed.data);
+  const explicitClass = extractExplicitClassFromPrompt(parsed.data.topic);
+  const explicitSubject = extractExplicitSubjectFromPrompt(parsed.data.topic);
+  const resolvedData = {
+    ...parsed.data,
+    classLevel: explicitClass ?? parsed.data.classLevel,
+    subject: explicitSubject ?? parsed.data.subject,
+  };
 
-  if (parsed.data.stage === "roadmap") {
+  const contractMeta = buildContractMeta(resolvedData);
+
+  if (resolvedData.stage === "roadmap") {
     try {
       const { roadmap, model } = await withRouteTimeout(
-        (signal) => generateLessonRoadmapWithGemini(parsed.data, signal),
+        (signal) => generateLessonRoadmapWithGemini(resolvedData, signal),
         STAGE_HARD_TIMEOUT_MS.roadmap,
         "roadmap",
         req.signal
@@ -394,7 +490,7 @@ export async function POST(req: Request) {
         ...(contractMeta ? { contractMeta } : {}),
       };
       return NextResponse.json(payload, {
-        headers: buildHeaders("roadmap", startedAt, contractMeta),
+        headers: buildHeaders("roadmap", startedAt, contractMeta, model),
       });
     } catch (err) {
       return formatErrorResponse(err, "roadmap", startedAt, contractMeta);
@@ -403,7 +499,7 @@ export async function POST(req: Request) {
 
   try {
     const { lesson, model } = await withRouteTimeout(
-      (signal) => generateLessonWithGemini(parsed.data, signal),
+      (signal) => generateLessonWithGemini(resolvedData, signal),
       STAGE_HARD_TIMEOUT_MS.full,
       "full",
       req.signal
@@ -416,7 +512,7 @@ export async function POST(req: Request) {
       ...(contractMeta ? { contractMeta } : {}),
     };
     return NextResponse.json(payload, {
-      headers: buildHeaders("full", startedAt, contractMeta),
+      headers: buildHeaders("full", startedAt, contractMeta, model),
     });
   } catch (err) {
     return formatErrorResponse(err, "full", startedAt, contractMeta);

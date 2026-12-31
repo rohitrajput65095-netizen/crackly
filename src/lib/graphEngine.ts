@@ -17,6 +17,17 @@ export interface PlottedKeyPoint {
   derivedY: boolean;
 }
 
+export interface ShadedRegion {
+  points: Point2D[];
+  sign: 1 | -1;
+}
+
+export interface IntegralResult {
+  signedIntegral: number | null;
+  geometricArea: number | null;
+  hasSignCrossing: boolean;
+}
+
 export interface GraphModel {
   expression: string;
   secondExpression: string | null;
@@ -35,8 +46,12 @@ export interface GraphModel {
   shadeFrom: number | null;
   shadeTo: number | null;
   shadedPolygons: Point2D[][];
+  shadedRegions: ShadedRegion[];
   intervalEndpoints: Point2D[];
   numericIntegral: number | null;
+  signedIntegral: number | null;
+  geometricArea: number | null;
+  hasSignCrossing: boolean;
   keyPoints: PlottedKeyPoint[];
 }
 
@@ -152,6 +167,9 @@ export function normalizeMathExpression(raw: string): string {
   s = s.replace(/\s*,?\s*(?:\\,)?\s*d[xt]\s*$/i, "");
 
   s = s
+    .replace(/²/g, "^2")
+    .replace(/³/g, "^3")
+    .replace(/⁴/g, "^4")
     .replace(/[−–—]/g, "-")
     .replace(/[×·]/g, "*")
     .replace(/÷/g, "/")
@@ -648,6 +666,109 @@ function simpsonIntegral(
   return Number.isFinite(area) ? area : null;
 }
 
+function bisectZero(
+  fn: (x: number) => number,
+  lo: number,
+  hi: number,
+  yLo: number
+): number {
+  let a = lo;
+  let b = hi;
+  let fa = yLo;
+  for (let iter = 0; iter < 32; iter++) {
+    const mid = 0.5 * (a + b);
+    const fm = fn(mid);
+    if (!Number.isFinite(fm)) break;
+    if (Math.abs(fm) < 1e-12 || Math.abs(b - a) < 1e-12) return mid;
+    if ((fa > 0 && fm > 0) || (fa < 0 && fm < 0)) {
+      a = mid;
+      fa = fm;
+    } else {
+      b = mid;
+    }
+  }
+  return 0.5 * (a + b);
+}
+
+/**
+ * D05: Separates signed integral ∫_a^b fn(x) dx from geometric area ∫_a^b |fn(x)| dx
+ * by detecting interior zeros via bisection and integrating each smooth sign-constant subinterval.
+ */
+export function computeSignedAndGeometricIntegral(
+  fn: (x: number) => number,
+  a: number,
+  b: number,
+  scanSteps = 200
+): IntegralResult {
+  if (!Number.isFinite(a) || !Number.isFinite(b) || Math.abs(b - a) < 1e-12) {
+    return { signedIntegral: 0, geometricArea: 0, hasSignCrossing: false };
+  }
+
+  const orientation = b >= a ? 1 : -1;
+  const lo = Math.min(a, b);
+  const hi = Math.max(a, b);
+
+  const splits: number[] = [lo];
+  let prevX = lo;
+  let prevY = fn(lo);
+  let sawPos = Number.isFinite(prevY) && prevY > 1e-9;
+  let sawNeg = Number.isFinite(prevY) && prevY < -1e-9;
+
+  for (let i = 1; i <= scanSteps; i++) {
+    const x = i === scanSteps ? hi : lo + ((hi - lo) * i) / scanSteps;
+    const y = fn(x);
+    if (Number.isFinite(y)) {
+      if (y > 1e-9) sawPos = true;
+      if (y < -1e-9) sawNeg = true;
+    }
+    if (Number.isFinite(prevY) && Number.isFinite(y)) {
+      if ((prevY > 0 && y < 0) || (prevY < 0 && y > 0)) {
+        const root = bisectZero(fn, prevX, x, prevY);
+        if (root - splits[splits.length - 1] > 1e-8 && hi - root > 1e-8) {
+          splits.push(root);
+        }
+      } else if (Math.abs(y) < 1e-10 && i < scanSteps) {
+        if (x - splits[splits.length - 1] > 1e-8 && hi - x > 1e-8) {
+          splits.push(x);
+        }
+      }
+    }
+    prevX = x;
+    prevY = y;
+  }
+  splits.push(hi);
+
+  let signedSum = 0;
+  let areaSum = 0;
+  const segCount = splits.length - 1;
+  const perSegSteps = Math.max(24, Math.ceil(160 / segCount));
+
+  for (let k = 0; k < segCount; k++) {
+    const sA = splits[k];
+    const sB = splits[k + 1];
+    if (sB - sA < 1e-12) continue;
+    const segVal = simpsonIntegral(fn, sA, sB, perSegSteps);
+    if (segVal === null) {
+      return {
+        signedIntegral: null,
+        geometricArea: null,
+        hasSignCrossing: sawPos && sawNeg,
+      };
+    }
+    signedSum += segVal;
+    areaSum += Math.abs(segVal);
+  }
+
+  const cleanSigned = Math.abs(signedSum) < 1e-12 ? 0 : signedSum * orientation;
+  const cleanArea = Math.abs(areaSum) < 1e-12 ? 0 : areaSum;
+
+  return {
+    signedIntegral: cleanSigned,
+    geometricArea: cleanArea,
+    hasSignCrossing: sawPos && sawNeg,
+  };
+}
+
 function sampleCurveSegments(
   fn: (x: number) => number,
   viewXMin: number,
@@ -856,10 +977,12 @@ export function buildGraphModel(spec: FunctionPlotSpec): GraphModel {
       )
     : [];
 
-  // Build exact shaded polygon(s): BETWEEN f(x) and g(x) if two curves, else between f(x) and y = 0
-  const shadedPolygons: Point2D[][] = [];
+  // Build sign-split shaded regions & exact signed + geometric integrals
+  const shadedRegions: ShadedRegion[] = [];
   const intervalEndpoints: Point2D[] = [];
-  let numericIntegral: number | null = null;
+  let signedIntegral: number | null = null;
+  let geometricArea: number | null = null;
+  let hasSignCrossing = false;
   const jumpThreshold = Math.max(4, (viewYMax - viewYMin) * 1.4);
 
   if (shadeFrom !== null && shadeTo !== null && shadeTo > shadeFrom) {
@@ -868,11 +991,14 @@ export function buildGraphModel(spec: FunctionPlotSpec): GraphModel {
     if (evaluateSecond) {
       let topRun: Point2D[] = [];
       let botRun: Point2D[] = [];
-      let prevSign = 0;
+      let prevSign: 0 | 1 | -1 = 0;
 
-      const flushBand = () => {
+      const flushBand = (bandSign: 1 | -1) => {
         if (topRun.length >= 2 && botRun.length >= 2) {
-          shadedPolygons.push([...topRun, ...botRun.slice().reverse()]);
+          shadedRegions.push({
+            points: [...topRun, ...botRun.slice().reverse()],
+            sign: bandSign,
+          });
         }
         topRun = [];
         botRun = [];
@@ -888,14 +1014,13 @@ export function buildGraphModel(spec: FunctionPlotSpec): GraphModel {
         const y1 = evaluate(x);
         const y2 = evaluateSecond(x);
         if (!Number.isFinite(y1) || !Number.isFinite(y2)) {
-          flushBand();
+          flushBand(prevSign === -1 ? -1 : 1);
           prevSign = 0;
           continue;
         }
         const diff = y1 - y2;
-        const sign = Math.abs(diff) < 1e-6 ? 0 : diff > 0 ? 1 : -1;
+        const sign: 0 | 1 | -1 = Math.abs(diff) < 1e-6 ? 0 : diff > 0 ? 1 : -1;
 
-        // Split cleanly if curves cross inside the interval so polygon never self-intersects
         if (prevSign !== 0 && sign !== 0 && sign !== prevSign && topRun.length > 0) {
           const prevX = topRun[topRun.length - 1].x;
           const prevDiff = evaluate(prevX) - evaluateSecond(prevX);
@@ -905,11 +1030,11 @@ export function buildGraphModel(spec: FunctionPlotSpec): GraphModel {
           if (Number.isFinite(crossY)) {
             topRun.push({ x: crossX, y: crossY });
             botRun.push({ x: crossX, y: crossY });
-            flushBand();
+            flushBand(prevSign);
             topRun.push({ x: crossX, y: crossY });
             botRun.push({ x: crossX, y: crossY });
           } else {
-            flushBand();
+            flushBand(prevSign);
           }
         }
 
@@ -917,7 +1042,7 @@ export function buildGraphModel(spec: FunctionPlotSpec): GraphModel {
         botRun.push({ x, y: Math.min(y1, y2) });
         if (sign !== 0) prevSign = sign;
       }
-      flushBand();
+      flushBand(prevSign === -1 ? -1 : 1);
 
       for (const bx of [shadeFrom, shadeTo]) {
         const y1 = evaluate(bx);
@@ -928,24 +1053,26 @@ export function buildGraphModel(spec: FunctionPlotSpec): GraphModel {
         }
       }
 
-      // Exact geometric enclosed area: ∫_a^b |f(x) - g(x)| dx
-      numericIntegral = simpsonIntegral(
-        (x) => Math.abs(evaluate(x) - evaluateSecond(x)),
+      const res = computeSignedAndGeometricIntegral(
+        (x) => evaluate(x) - evaluateSecond(x),
         shadeFrom,
-        shadeTo,
-        160
+        shadeTo
       );
+      signedIntegral = res.signedIntegral;
+      geometricArea = res.geometricArea;
+      hasSignCrossing = res.hasSignCrossing;
     } else {
       let activeShade: Point2D[] = [];
-      const flushShade = () => {
+      let activeSign: 0 | 1 | -1 = 0;
+
+      const flushShade = (regionSign: 1 | -1) => {
         if (activeShade.length >= 2) {
           const firstX = activeShade[0].x;
           const lastX = activeShade[activeShade.length - 1].x;
-          shadedPolygons.push([
-            { x: firstX, y: 0 },
-            ...activeShade,
-            { x: lastX, y: 0 },
-          ]);
+          shadedRegions.push({
+            points: [{ x: firstX, y: 0 }, ...activeShade, { x: lastX, y: 0 }],
+            sign: regionSign,
+          });
         }
         activeShade = [];
       };
@@ -959,16 +1086,29 @@ export function buildGraphModel(spec: FunctionPlotSpec): GraphModel {
               : shadeFrom + ((shadeTo - shadeFrom) * i) / shadeSteps;
         const y = evaluate(x);
         if (!Number.isFinite(y) || Math.abs(y) > (viewYMax - viewYMin) * 4) {
-          flushShade();
+          flushShade(activeSign === -1 ? -1 : 1);
+          activeSign = 0;
           continue;
         }
+
         const prev = activeShade[activeShade.length - 1];
         if (prev && Math.abs(y - prev.y) > jumpThreshold) {
-          flushShade();
+          flushShade(activeSign === -1 ? -1 : 1);
+          activeSign = 0;
         }
+
+        const sign: 0 | 1 | -1 = Math.abs(y) < 1e-7 ? 0 : y > 0 ? 1 : -1;
+        if (activeSign !== 0 && sign !== 0 && sign !== activeSign && prev) {
+          const crossX = bisectZero(evaluate, prev.x, x, prev.y);
+          activeShade.push({ x: crossX, y: 0 });
+          flushShade(activeSign);
+          activeShade.push({ x: crossX, y: 0 });
+        }
+
         activeShade.push({ x, y });
+        if (sign !== 0) activeSign = sign;
       }
-      flushShade();
+      flushShade(activeSign === -1 ? -1 : 1);
 
       const yStart = evaluate(shadeFrom);
       const yEnd = evaluate(shadeTo);
@@ -979,9 +1119,19 @@ export function buildGraphModel(spec: FunctionPlotSpec): GraphModel {
         intervalEndpoints.push({ x: shadeTo, y: yEnd });
       }
 
-      numericIntegral = simpsonIntegral(evaluate, shadeFrom, shadeTo, 160);
+      const res = computeSignedAndGeometricIntegral(
+        evaluate,
+        shadeFrom,
+        shadeTo
+      );
+      signedIntegral = res.signedIntegral;
+      geometricArea = res.geometricArea;
+      hasSignCrossing = res.hasSignCrossing;
     }
   }
+
+  const shadedPolygons = shadedRegions.map((r) => r.points);
+  const numericIntegral = hasTwoCurves ? geometricArea : signedIntegral;
 
   const xTicks = usePiTicks
     ? generatePiTicks(viewXMin, viewXMax)
@@ -1006,8 +1156,12 @@ export function buildGraphModel(spec: FunctionPlotSpec): GraphModel {
     shadeFrom,
     shadeTo,
     shadedPolygons,
+    shadedRegions,
     intervalEndpoints,
     numericIntegral,
+    signedIntegral,
+    geometricArea,
+    hasSignCrossing,
     keyPoints,
   };
 }
